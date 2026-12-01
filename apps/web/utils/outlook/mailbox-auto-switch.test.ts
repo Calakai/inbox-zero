@@ -160,6 +160,17 @@ describe("mailbox auto-switch", () => {
     expect(hosts()).toEqual(["pc.example.ts.net"]);
   });
 
+  it("keeps the owner's webhook when this copy's own webhook can't be created", async () => {
+    ownUrl.value = PC;
+    subscriptions = [subscription("mac-sub", MAC)];
+    vi.mocked(createManagedOutlookSubscription).mockResolvedValue(null);
+
+    const [result] = await autoSwitchMailboxes(logger);
+
+    expect(result.action).toBe("takeover-failed");
+    expect(hosts()).toEqual(["mac.example.ts.net"]);
+  });
+
   function hosts() {
     return subscriptions.map((s) => new URL(String(s.notificationUrl)).host);
   }

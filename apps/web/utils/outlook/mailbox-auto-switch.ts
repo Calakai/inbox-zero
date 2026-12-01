@@ -39,13 +39,16 @@ export async function moveMailboxHere({
   emailAccountId: string;
   logger: Logger;
 }) {
-  const { releasedHosts } = await takeOverMailbox({ emailAccountId, logger });
   const subscription = await createManagedOutlookSubscription({
     emailAccountId,
     logger,
     forceRefresh: true,
+    claimingMailbox: true,
   });
-  return { releasedHosts, watching: Boolean(subscription) };
+  if (!subscription) return { releasedHosts: [], watching: false };
+
+  const { releasedHosts } = await takeOverMailbox({ emailAccountId, logger });
+  return { releasedHosts, watching: true };
 }
 
 async function autoSwitchMailbox({
@@ -68,10 +71,7 @@ async function autoSwitchMailbox({
       ownerHosts: claim.ownerHosts,
     });
     await redis.del(missesKey);
-    return {
-      action: "took-over" as const,
-      ...(await moveMailboxHere({ emailAccountId, logger })),
-    };
+    return takeOverResult(await moveMailboxHere({ emailAccountId, logger }));
   }
 
   const ownerUrls = await getOtherCopiesWebhookUrls({ emailAccountId, logger });
@@ -92,9 +92,17 @@ async function autoSwitchMailbox({
   }
 
   await redis.del(missesKey);
+  return takeOverResult(await moveMailboxHere({ emailAccountId, logger }));
+}
+
+// A failed create leaves the owner's webhook in place, and the next run tries
+// again, so a copy that can't be reached by Microsoft never flaps the mailbox.
+function takeOverResult(moved: Awaited<ReturnType<typeof moveMailboxHere>>) {
   return {
-    action: "took-over" as const,
-    ...(await moveMailboxHere({ emailAccountId, logger })),
+    action: moved.watching
+      ? ("took-over" as const)
+      : ("takeover-failed" as const),
+    ...moved,
   };
 }
 
