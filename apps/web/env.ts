@@ -340,6 +340,9 @@ const parsedEnv = createEnv({
       .optional()
       .transform((value) => value?.split(",")),
     WEBHOOK_URL: z.string().optional(),
+    // Host (e.g. pc.tailnet.ts.net) that keeps the mailbox when two self-hosted
+    // copies both hold an Outlook webhook. Set the same value on every copy.
+    MAILBOX_PRIMARY_HOST: z.string().optional(),
     MCP_SERVER_URL_OVERRIDES: z.string().optional(),
     // SECURITY: disables the SSRF guard for user-registered MCP servers
     // (allows custom server URLs that point to / resolve to private IP ranges,
