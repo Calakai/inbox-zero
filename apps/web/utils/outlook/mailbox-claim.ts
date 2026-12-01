@@ -5,6 +5,7 @@ import { env } from "@/env";
 import { getOutlookClientForEmailId } from "@/utils/email-account-client";
 import type { Logger } from "@/utils/logger";
 import prisma from "@/utils/prisma";
+import { redis } from "@/utils/redis";
 import { getOutlookNotificationUrl } from "@/utils/outlook/watch";
 import { withMicrosoftGraphWriteRetry } from "@/utils/outlook/retry";
 
@@ -12,8 +13,9 @@ import { withMicrosoftGraphWriteRetry } from "@/utils/outlook/retry";
 // Microsoft lists every webhook the app holds for the mailbox. That list is the
 // only state two copies with separate databases share, so it decides which copy
 // owns the mailbox. The others stand by so rules never run twice. The answer
-// is never cached: a cached "owner" would let a copy that was just taken over
-// keep running cron jobs alongside the new owner.
+// is read fresh every time: a cached "owner" would let a copy that was just
+// taken over keep running cron jobs alongside the new owner. The last answer
+// is kept only as a fallback for when Microsoft can't be reached.
 
 export type MailboxClaim =
   | { status: "owner" }
@@ -149,13 +151,27 @@ async function checkClaimOrFailOpen(
   emailAccountId: string,
   logger: Logger,
 ): Promise<MailboxClaim | null> {
+  const key = `outlook-mailbox-claim:last:${emailAccountId}`;
+  let claim: MailboxClaim;
   try {
-    return await checkMailboxClaim({ emailAccountId, logger });
+    claim = await checkMailboxClaim({ emailAccountId, logger });
   } catch (error) {
-    // Failing open keeps a single copy working when Microsoft is unreachable.
     logger.warn("Failed to check mailbox claim", { emailAccountId, error });
-    return null;
+    // A copy that last stood by keeps standing by. Failing open is only for a
+    // copy with no earlier answer, so a lone copy still works offline.
+    try {
+      return (await redis.get<MailboxClaim>(key)) ?? null;
+    } catch (redisError) {
+      logger.warn("Failed to read last mailbox claim", { error: redisError });
+      return null;
+    }
   }
+  try {
+    await redis.set(key, claim);
+  } catch (error) {
+    logger.warn("Failed to store last mailbox claim", { error });
+  }
+  return claim;
 }
 
 async function getGraphClient(emailAccountId: string, logger: Logger) {

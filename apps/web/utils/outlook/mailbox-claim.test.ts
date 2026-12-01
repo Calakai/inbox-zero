@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestLogger } from "@/__tests__/helpers";
 import { getOutlookClientForEmailId } from "@/utils/email-account-client";
 import prisma from "@/utils/prisma";
+import { redis } from "@/utils/redis";
 import {
   checkMailboxClaim,
   getStandbyEmailAccounts,
@@ -12,6 +13,9 @@ import {
 vi.mock("server-only", () => ({}));
 vi.mock("@/utils/prisma", () => ({
   default: { emailAccount: { findMany: vi.fn() } },
+}));
+vi.mock("@/utils/redis", () => ({
+  redis: { get: vi.fn(), set: vi.fn() },
 }));
 vi.mock("@/utils/email-account-client", () => ({
   getOutlookClientForEmailId: vi.fn(),
@@ -202,6 +206,46 @@ describe("mailbox claim", () => {
           ownerHosts: ["pc.example.ts.net"],
         },
       ]);
+    });
+
+    it("keeps standing by when Microsoft can't be reached after a standby answer", async () => {
+      const lastKnown = new Map<string, unknown>();
+      vi.mocked(redis.get).mockImplementation(async (key) =>
+        lastKnown.get(key),
+      );
+      vi.mocked(redis.set).mockImplementation((async (
+        key: string,
+        value: unknown,
+      ) => {
+        lastKnown.set(key, value);
+      }) as never);
+      vi.mocked(prisma.emailAccount.findMany).mockResolvedValue([
+        { id: "account-1", userId: "user-1" },
+      ] as never);
+      let reachable = true;
+      vi.mocked(getOutlookClientForEmailId).mockResolvedValue({
+        getClient: () => ({
+          api: () => ({
+            get: async () => {
+              if (!reachable) throw new Error("Graph 429");
+              return { value: [subscription("theirs", PC)] };
+            },
+          }),
+        }),
+      } as never);
+      const standby = [
+        {
+          id: "account-1",
+          userId: "user-1",
+          ownerHosts: ["pc.example.ts.net"],
+        },
+      ];
+
+      await expect(getStandbyEmailAccounts(logger)).resolves.toEqual(standby);
+
+      reachable = false;
+
+      await expect(getStandbyEmailAccounts(logger)).resolves.toEqual(standby);
     });
 
     it("answers with the standby response, or null when every account is owned", async () => {
