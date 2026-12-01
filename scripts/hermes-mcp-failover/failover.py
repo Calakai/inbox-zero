@@ -160,6 +160,43 @@ class StoredOAuthProvider(OAuthClientProvider):
         self.context.token_expiry_time = storage.expires_at()
         self.context.oauth_metadata = self.context.oauth_metadata or storage.oauth_metadata()
 
+    async def _auth_flow(self, request):
+        # why: another process (a `login`) may have written newer tokens and spent the
+        # refresh token held in memory. Taking the file's tokens first stops a refresh
+        # that can only fail. The SDK's own lock still allows one refresh at a time.
+        async with self.context.lock:
+            await self._adopt_stored_tokens()
+        flow = super()._auth_flow(request)
+        try:
+            response = None
+            while True:
+                try:
+                    step = await flow.asend(response)
+                except StopAsyncIteration:
+                    return
+                response = yield step
+        finally:
+            await flow.aclose()
+
+    async def _handle_refresh_response(self, response: httpx2.Response) -> bool:
+        spent = self.context.current_tokens
+        if await super()._handle_refresh_response(response):
+            return True
+        # why: a sign-in made while this refresh was in flight leaves newer tokens on disk.
+        await self._adopt_stored_tokens(unless=spent)
+        return self.context.is_token_valid()
+
+    async def _adopt_stored_tokens(self, unless: OAuthToken | None = None) -> None:
+        storage: FileTokenStorage = self.context.storage
+        stored = await storage.get_tokens()
+        if not stored or stored == (unless or self.context.current_tokens):
+            return
+        self.context.current_tokens = stored
+        self.context.token_expiry_time = storage.expires_at()
+        self.context.client_info = await storage.get_client_info() or self.context.client_info
+        self.context.oauth_metadata = storage.oauth_metadata() or self.context.oauth_metadata
+        log(f"Took newer tokens from {storage.path.name}")
+
     async def _handle_token_response(self, response: httpx2.Response) -> None:
         await super()._handle_token_response(response)
         if self.context.oauth_metadata:
@@ -178,7 +215,7 @@ def shared_auth(upstream: Upstream, state_dir: Path) -> OAuthClientProvider:
 
 def make_auth(upstream: Upstream, state_dir: Path, interactive: bool) -> OAuthClientProvider:
     async def no_browser(_url: str) -> None:
-        raise Unreachable(f"not signed in; run: failover.py login --upstream {upstream.name}=...")
+        raise Unreachable(f"the {upstream.name} copy needs a new sign-in: run failover.py login --upstream {upstream.name}={upstream.url}")
 
     async def open_browser(url: str) -> None:
         print(f"Opening the {upstream.name} sign-in page: {url}", file=sys.stderr)

@@ -10,6 +10,7 @@ Hermes runs `failover.py` as a local MCP server (stdio). The proxy:
 - sends each tool call to the first copy that answers, primary first. A copy that fails is skipped for 60 seconds, then tried first again;
 - fails over only when a copy couldn't be reached before the call was sent. Once a call has been sent, it never retries on the other copy, so a write can't happen twice;
 - sends rule-changing tools (`create_rule`, `update_rule`, `delete_rule`, `run_rules`) to the primary only, so rules have one source. While the primary is down they return an error that says so;
+- picks up tokens that another process wrote to the state folder (for example a `login`), so a running proxy needs no restart after a sign-in;
 - lists tools from the first copy that answers and keeps the last good list for when none does.
 
 Which copy acts on the mailbox by itself (rules on new mail, scheduled jobs) is decided separately, by the Outlook webhook claim. See `scripts/local/README.md` § Only one copy acts on the mailbox.
