@@ -11,7 +11,7 @@ import anyio
 import failover
 import httpx2
 import pytest
-from failover import DOWN_SECONDS, Router, Unreachable, Upstream, call_upstream, error_result, make_auth
+from failover import DOWN_SECONDS, Router, Unreachable, Upstream, call_upstream, make_auth
 from mcp import types
 
 PC = Upstream("pc", "https://pc.example/mcp")
@@ -19,7 +19,7 @@ MAC = Upstream("mac", "https://mac.example/mcp")
 
 
 class Copies:
-    """Fake copies: each is up, unreachable before sending, or failing mid-call."""
+    """Fake copies: each is up or unreachable before sending."""
 
     def __init__(self, **state):
         self.state = state
@@ -29,8 +29,6 @@ class Copies:
         state = self.state[upstream.name]
         if state == "down":
             raise Unreachable("connection refused")
-        if state == "mid-call":
-            return error_result(f"The {upstream.name} copy failed during {name}")
         self.answered.append(upstream.name)
         return types.CallToolResult(content=[types.TextContent(type="text", text=f"{upstream.name}:{name}")])
 

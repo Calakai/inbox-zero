@@ -16,7 +16,9 @@ first). Rule-changing tools go to the primary only, so rules have one source.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
+import os
 import sys
 import time
 import webbrowser
@@ -111,9 +113,12 @@ class FileTokenStorage:
         return json.loads(self.path.read_text()) if self.path.exists() else {}
 
     def _write(self, data: dict) -> None:
+        # why: written whole and swapped in, so a reader never sees a half-written file.
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.touch(mode=0o600, exist_ok=True)
-        self.path.write_text(json.dumps(data))
+        tmp = self.path.with_suffix(".tmp")
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+            file.write(json.dumps(data))
+        os.replace(tmp, self.path)
 
     async def get_tokens(self) -> OAuthToken | None:
         raw = self._read().get("tokens")
@@ -159,6 +164,16 @@ class StoredOAuthProvider(OAuthClientProvider):
         await super()._handle_token_response(response)
         if self.context.oauth_metadata:
             self.context.storage.set_oauth_metadata(self.context.oauth_metadata)
+
+
+@functools.cache
+def shared_auth(upstream: Upstream, state_dir: Path) -> OAuthClientProvider:
+    """One provider per copy for the whole process.
+
+    why: its lock lets only one call refresh at a time. The server rotates refresh
+    tokens, so two calls refreshing at once would leave one holding a spent token.
+    """
+    return make_auth(upstream, state_dir, interactive=False)
 
 
 def make_auth(upstream: Upstream, state_dir: Path, interactive: bool) -> OAuthClientProvider:
@@ -208,7 +223,7 @@ async def open_session(
 ) -> ClientSession:
     http = await stack.enter_async_context(
         httpx2.AsyncClient(
-            auth=make_auth(upstream, state_dir, interactive),
+            auth=make_auth(upstream, state_dir, interactive=True) if interactive else shared_auth(upstream, state_dir),
             timeout=httpx2.Timeout(CALL_SECONDS, connect=CONNECT_SECONDS),
         )
     )
