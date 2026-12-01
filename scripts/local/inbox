@@ -63,13 +63,12 @@ ensure_docker() {
 
 ensure_services() {
   local c
-  # The old web/cron/worker containers have restart: always and would grab the port.
+  # The old prebuilt web/cron/worker containers would grab the port, and their
+  # cron has no standby check, so it would act on the mailbox beside the owner.
+  # Removing them means a `docker start` or OrbStack restart can't bring them back.
   for c in "${OLD[@]}"; do
     docker inspect "$c" >/dev/null 2>&1 || continue
-    docker update --restart=no "$c" >/dev/null
-    if [ "$(docker inspect -f '{{.State.Running}}' "$c")" = true ]; then
-      docker stop "$c" >/dev/null 2>&1 && say "Stopped old container $c"
-    fi
+    docker rm -f "$c" >/dev/null 2>&1 && say "Removed old container $c"
   done
   for c in "${KEEP[@]}"; do
     docker inspect "$c" >/dev/null 2>&1 || die "container $c not found (set INBOX_COMPOSE_PROJECT if yours is named differently)"
