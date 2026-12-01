@@ -153,34 +153,33 @@ export async function importRules(
     }),
   ];
 
-  for (const rule of snapshot.rules) {
-    const match = matched.get(rule.name);
-    const data = ruleData(rule);
-    if (!match) {
+  // why: a rule or group may take a name another one still holds until its own
+  // update runs, so every kept rule and group gives up its name first.
+  for (const match of matched.values()) {
+    writes.push(
+      prisma.rule.update({
+        where: { id: match.id },
+        data: { name: `rule-sync-${match.id}` },
+      }),
+    );
+    if (match.groupId) {
       writes.push(
-        prisma.rule.create({
-          data: {
-            ...data,
-            emailAccount: { connect: { id: emailAccountId } },
-            actions: {
-              create: rule.actions.map((action) =>
-                actionData(action, emailAccountId),
-              ),
-            },
-            group: rule.group
-              ? { create: groupData(rule.group, emailAccountId) }
-              : undefined,
-          },
+        prisma.group.update({
+          where: { id: match.groupId },
+          data: { name: `rule-sync-${match.groupId}` },
         }),
       );
-      continue;
     }
+  }
 
+  for (const rule of snapshot.rules) {
+    const match = matched.get(rule.name);
+    if (!match) continue;
     writes.push(
       prisma.rule.update({
         where: { id: match.id },
         data: {
-          ...data,
+          ...ruleData(rule),
           actions: {
             deleteMany: {},
             create: rule.actions.map((action) =>
@@ -194,6 +193,26 @@ export async function importRules(
     if (match.groupId && !rule.group) {
       writes.push(prisma.group.delete({ where: { id: match.groupId } }));
     }
+  }
+
+  for (const rule of snapshot.rules) {
+    if (matched.has(rule.name)) continue;
+    writes.push(
+      prisma.rule.create({
+        data: {
+          ...ruleData(rule),
+          emailAccount: { connect: { id: emailAccountId } },
+          actions: {
+            create: rule.actions.map((action) =>
+              actionData(action, emailAccountId),
+            ),
+          },
+          group: rule.group
+            ? { create: groupData(rule.group, emailAccountId) }
+            : undefined,
+        },
+      }),
+    );
   }
 
   await prisma.$transaction(writes);

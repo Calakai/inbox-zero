@@ -176,6 +176,34 @@ describe.skipIf(!RUN_DB_TESTS)(
       ).toBe(0);
     });
 
+    test("a name handed from one rule to another on the primary moves over on the backup", async () => {
+      await sync.importRules(backupId, await sync.exportRules(primaryId));
+      await prisma.rule.update({
+        where: {
+          emailAccountId_systemType: {
+            emailAccountId: primaryId,
+            systemType: SystemType.TO_REPLY,
+          },
+        },
+        data: { name: "Waiting on reply" },
+      });
+      await prisma.rule.update({
+        where: {
+          name_emailAccountId: {
+            name: "Newsletters",
+            emailAccountId: primaryId,
+          },
+        },
+        data: { name: "To Reply" },
+      });
+
+      await sync.importRules(backupId, await sync.exportRules(primaryId));
+
+      expect(await sync.exportRules(backupId)).toEqual(
+        await sync.exportRules(primaryId),
+      );
+    });
+
     test("importing the same file twice changes nothing the second time", async () => {
       const snapshot = await sync.exportRules(primaryId);
       await sync.importRules(backupId, snapshot);
