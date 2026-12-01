@@ -38,6 +38,7 @@ from mcp.shared.auth import (
     AuthorizationCodeResult,
     OAuthClientInformationFull,
     OAuthClientMetadata,
+    OAuthMetadata,
     OAuthToken,
 )
 
@@ -47,6 +48,7 @@ CONNECT_SECONDS = 2
 INIT_SECONDS = 8
 CALL_SECONDS = 120
 CALLBACK_PORT = 33418
+SIGN_IN_SECONDS = 300
 SCOPE = "mcp:read mcp:write offline_access"
 
 
@@ -100,7 +102,7 @@ class Router:
 
 
 class FileTokenStorage:
-    """Tokens and the registered client for one copy, in one private JSON file."""
+    """Tokens, their expiry, the registered client and the copy's OAuth endpoints, in one private JSON file."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -118,7 +120,18 @@ class FileTokenStorage:
         return OAuthToken.model_validate(raw) if raw else None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        self._write({**self._read(), "tokens": tokens.model_dump(mode="json")})
+        expires_at = time.time() + tokens.expires_in if tokens.expires_in else None
+        self._write({**self._read(), "tokens": tokens.model_dump(mode="json"), "expires_at": expires_at})
+
+    def expires_at(self) -> float | None:
+        return self._read().get("expires_at")
+
+    def oauth_metadata(self) -> OAuthMetadata | None:
+        raw = self._read().get("oauth_metadata")
+        return OAuthMetadata.model_validate(raw) if raw else None
+
+    def set_oauth_metadata(self, metadata: OAuthMetadata) -> None:
+        self._write({**self._read(), "oauth_metadata": metadata.model_dump(mode="json")})
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         raw = self._read().get("client")
@@ -126,6 +139,26 @@ class FileTokenStorage:
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         self._write({**self._read(), "client": client_info.model_dump(mode="json")})
+
+
+class StoredOAuthProvider(OAuthClientProvider):
+    """Remembers when the token expires and where to refresh it.
+
+    why: the SDK's provider loads only the tokens from storage, so a new process
+    treats an expired token as valid, gets a 401 and asks for a browser sign-in,
+    and without the discovered token endpoint it would refresh at the wrong URL.
+    """
+
+    async def _initialize(self) -> None:
+        await super()._initialize()
+        storage: FileTokenStorage = self.context.storage
+        self.context.token_expiry_time = storage.expires_at()
+        self.context.oauth_metadata = self.context.oauth_metadata or storage.oauth_metadata()
+
+    async def _handle_token_response(self, response: httpx2.Response) -> None:
+        await super()._handle_token_response(response)
+        if self.context.oauth_metadata:
+            self.context.storage.set_oauth_metadata(self.context.oauth_metadata)
 
 
 def make_auth(upstream: Upstream, state_dir: Path, interactive: bool) -> OAuthClientProvider:
@@ -136,7 +169,7 @@ def make_auth(upstream: Upstream, state_dir: Path, interactive: bool) -> OAuthCl
         print(f"Opening the {upstream.name} sign-in page: {url}", file=sys.stderr)
         webbrowser.open(url)
 
-    return OAuthClientProvider(
+    return StoredOAuthProvider(
         server_url=upstream.url,
         client_metadata=OAuthClientMetadata(
             client_name="Hermes Inbox Zero failover",
@@ -241,13 +274,16 @@ async def wait_for_callback() -> AuthorizationCodeResult:
             pass
 
     def run() -> None:
+        deadline = time.monotonic() + SIGN_IN_SECONDS
         with HTTPServer(("127.0.0.1", CALLBACK_PORT), Handler) as httpd:
-            while "code" not in found and "error" not in found:
+            httpd.timeout = 5
+            while "code" not in found and "error" not in found and time.monotonic() < deadline:
                 httpd.handle_request()
 
     await anyio.to_thread.run_sync(run)
     if "code" not in found:
-        raise RuntimeError(f"Sign-in failed: {found.get('error', 'no code')}")
+        reason = found.get("error", f"no sign-in within {SIGN_IN_SECONDS // 60} minutes")
+        raise RuntimeError(f"Sign-in failed: {reason}")
     return AuthorizationCodeResult(code=found["code"], state=found.get("state"), iss=found.get("iss"))
 
 

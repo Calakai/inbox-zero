@@ -4,9 +4,14 @@
 # ///
 """Routing tests for the failover proxy: two fake copies, no network."""
 
+import json
+import time
+
 import anyio
+import failover
+import httpx2
 import pytest
-from failover import DOWN_SECONDS, Router, Unreachable, Upstream, error_result
+from failover import DOWN_SECONDS, Router, Unreachable, Upstream, call_upstream, error_result, make_auth
 from mcp import types
 
 PC = Upstream("pc", "https://pc.example/mcp")
@@ -76,11 +81,51 @@ def test_rule_changes_go_to_the_primary_only():
     assert copies.answered == []
 
 
-def test_never_retries_elsewhere_once_a_call_was_sent():
-    copies = Copies(pc="mid-call", mac="up")
-    result = run(Router([PC, MAC], copies.call), name="archive_folder")
+def test_a_failure_after_the_call_was_sent_is_not_retried_elsewhere(monkeypatch, tmp_path):
+    class Session:
+        async def call_tool(self, *_args, **_kwargs):
+            raise httpx2.ReadTimeout("no answer")
+
+    async def open_session(*_args, **_kwargs):
+        return Session()
+
+    monkeypatch.setattr(failover, "open_session", open_session)
+    result = anyio.run(call_upstream, PC, "archive_folder", {}, tmp_path)
     assert result.is_error
-    assert copies.answered == []
+    assert "failed during archive_folder" in text(result)
+
+
+def test_a_failure_before_the_call_is_sent_lets_another_copy_try(monkeypatch, tmp_path):
+    async def open_session(*_args, **_kwargs):
+        raise httpx2.ConnectError("refused")
+
+    monkeypatch.setattr(failover, "open_session", open_session)
+    with pytest.raises(Unreachable):
+        anyio.run(call_upstream, PC, "archive_folder", {}, tmp_path)
+
+
+def test_an_expired_token_is_refreshed_without_a_browser(tmp_path):
+    token_endpoint = "https://pc.example/api/auth/oauth2/token"
+    (tmp_path / "pc.json").write_text(json.dumps({
+        "tokens": {"access_token": "old", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "r"},
+        "expires_at": time.time() - 60,
+        "client": {"client_id": "c", "redirect_uris": ["http://127.0.0.1:33418/callback"]},
+        "oauth_metadata": {
+            "issuer": "https://pc.example/api/auth",
+            "authorization_endpoint": "https://pc.example/api/auth/oauth2/authorize",
+            "token_endpoint": token_endpoint,
+        },
+    }))
+
+    async def first_request():
+        flow = make_auth(PC, tmp_path, interactive=False).async_auth_flow(httpx2.Request("POST", PC.url))
+        request = await flow.__anext__()
+        await flow.aclose()
+        return request
+
+    request = anyio.run(first_request)
+    assert str(request.url) == token_endpoint
+    assert b"grant_type=refresh_token" in request.content
 
 
 def test_says_so_when_no_copy_answers():
