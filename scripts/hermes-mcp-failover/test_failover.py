@@ -126,6 +126,65 @@ def test_an_expired_token_is_refreshed_without_a_browser(tmp_path):
     assert b"grant_type=refresh_token" in request.content
 
 
+def stored_state(tokens, expires_at):
+    return {
+        "tokens": {"token_type": "Bearer", "expires_in": 3600, **tokens},
+        "expires_at": expires_at,
+        "client": {"client_id": "c", "redirect_uris": ["http://127.0.0.1:33418/callback"]},
+        "oauth_metadata": {
+            "issuer": "https://pc.example/api/auth",
+            "authorization_endpoint": "https://pc.example/api/auth/oauth2/authorize",
+            "token_endpoint": "https://pc.example/api/auth/oauth2/token",
+        },
+    }
+
+
+def test_a_sign_in_by_another_process_replaces_the_spent_token_in_memory(tmp_path):
+    path = tmp_path / "pc.json"
+    path.write_text(json.dumps(stored_state({"access_token": "old", "refresh_token": "spent"}, time.time() - 60)))
+
+    async def scenario():
+        auth = make_auth(PC, tmp_path, interactive=False)
+        # first call: expired token, so the proxy loads it and starts a refresh
+        flow = auth.async_auth_flow(httpx2.Request("POST", PC.url))
+        await flow.__anext__()
+        await flow.aclose()
+        assert auth.context.current_tokens.refresh_token == "spent"
+        # another process signs in: new tokens on disk, the old refresh token is now spent
+        path.write_text(json.dumps(stored_state({"access_token": "new", "refresh_token": "fresh"}, time.time() + 3000)))
+        flow = auth.async_auth_flow(httpx2.Request("POST", PC.url))
+        request = await flow.__anext__()
+        await flow.aclose()
+        return request
+
+    request = anyio.run(scenario)
+    assert request.headers["Authorization"] == "Bearer new"
+
+
+def test_a_refresh_that_fails_after_a_new_sign_in_uses_the_tokens_on_disk(tmp_path):
+    path = tmp_path / "pc.json"
+    path.write_text(json.dumps(stored_state({"access_token": "old", "refresh_token": "spent"}, time.time() - 60)))
+
+    async def scenario():
+        flow = make_auth(PC, tmp_path, interactive=False).async_auth_flow(httpx2.Request("POST", PC.url))
+        refresh = await flow.__anext__()
+        assert b"refresh_token=spent" in refresh.content
+        # the sign-in lands while the refresh is in flight, which the server then refuses
+        path.write_text(json.dumps(stored_state({"access_token": "new", "refresh_token": "fresh"}, time.time() + 3000)))
+        request = await flow.asend(httpx2.Response(400, json={"error": "invalid_grant"}, request=refresh))
+        await flow.aclose()
+        return request
+
+    request = anyio.run(scenario)
+    assert request.url == httpx2.URL(PC.url)
+    assert request.headers["Authorization"] == "Bearer new"
+
+
+def test_the_sign_in_message_names_the_copy_and_the_command(tmp_path):
+    with pytest.raises(Unreachable, match=r"pc copy needs a new sign-in: run failover.py login --upstream pc=https://pc.example/mcp"):
+        anyio.run(make_auth(PC, tmp_path, interactive=False).context.redirect_handler, "https://x")
+
+
 def test_says_so_when_no_copy_answers():
     copies = Copies(pc="down", mac="down")
     result = run(Router([PC, MAC], copies.call))
