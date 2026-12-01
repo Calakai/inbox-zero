@@ -54,6 +54,7 @@ const nextConfig: NextConfig = {
           // API while on TypeScript 6 so next build keeps filtering test/
           // mock diagnostics instead of failing on known test-only debt.
           useTypeScriptCli: false,
+          agentUpgrade: "security",
           serverActions: {
             bodySizeLimit: "26mb",
           },
@@ -89,6 +90,7 @@ const nextConfig: NextConfig = {
         }
       : {
           useTypeScriptCli: false,
+          agentUpgrade: "security",
         },
   // Security headers: https://nextjs.org/docs/app/building-your-application/configuring/progressive-web-apps#8-securing-your-application
   async headers() {
