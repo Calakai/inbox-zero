@@ -47,6 +47,22 @@ Two copies (say the Mac and the PC) on one Outlook mailbox would both run your r
 
 The webhook URL is what tells copies apart, so each copy needs its own `WEBHOOK_URL`.
 
+## Copying rules to the backup copy
+
+A backup copy that takes over the mailbox should run the same rules as the primary. `apps/web/scripts/rule-sync.ts` copies them as a file, so neither copy ever needs the other's database password:
+
+```sh
+# On the primary, with its own env (from apps/web):
+pnpm exec tsx scripts/rule-sync.ts export you@example.com rules.json
+# Carry rules.json to the backup (scp over the tailnet), then on the backup:
+pnpm exec tsx scripts/rule-sync.ts import you@example.com rules.json
+```
+
+- The file holds the rules, their actions and their learned patterns (sender patterns included, since they are part of the rule). It leaves out which email taught each pattern, and it is written private (`0600`). The script prints counts only.
+- Import makes the backup match the file. Rules are matched by system type, then name, and updated in place, so the backup's history stays linked to them. Rules the file doesn't have are deleted. It all happens in one transaction.
+- Edit rules on the primary. Edits made on the backup are replaced by the next import.
+- Both commands need a source checkout of this fork, run with that copy's own env.
+
 ## Private phone access
 
 The app listens on this Mac only, so nobody else on the Wi-Fi can reach it. `inbox start` also runs Tailscale Serve, which publishes the app at `https://<mac-name>.<tailnet>.ts.net:8443` to your own Tailscale devices only (the Tailscale app must be on, on the Mac and the phone). `inbox start` prints the exact address.
