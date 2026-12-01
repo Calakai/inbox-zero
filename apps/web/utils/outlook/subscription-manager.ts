@@ -300,12 +300,20 @@ export async function createManagedOutlookSubscription({
   emailAccountId,
   logger,
   forceRefresh,
+  claimingMailbox,
 }: {
   emailAccountId: string;
   logger: Logger;
   forceRefresh?: boolean;
+  // A takeover creates this copy's webhook before removing the owner's, so
+  // the mailbox is never left unwatched if the create fails.
+  claimingMailbox?: boolean;
 }): Promise<{ expirationDate: Date; subscriptionId: string } | null> {
-  if (await isMailboxOwnedElsewhere(emailAccountId, logger)) return null;
+  if (
+    !claimingMailbox &&
+    (await isMailboxOwnedElsewhere(emailAccountId, logger))
+  )
+    return null;
 
   const provider = await createEmailProvider({
     emailAccountId,

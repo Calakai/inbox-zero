@@ -86,6 +86,28 @@ export async function takeOverMailbox({
   };
 }
 
+export function isPrimaryCopy() {
+  const primaryHost = env.MAILBOX_PRIMARY_HOST;
+  return (
+    Boolean(primaryHost) &&
+    getHost(getOutlookNotificationUrl().toString()) === primaryHost
+  );
+}
+
+export async function getOtherCopiesWebhookUrls({
+  emailAccountId,
+  logger,
+}: {
+  emailAccountId: string;
+  logger: Logger;
+}) {
+  const client = await getGraphClient(emailAccountId, logger);
+  const ownUrl = getOutlookNotificationUrl().toString();
+  return (await listLiveMessageSubscriptions(client))
+    .map((subscription) => subscription.notificationUrl)
+    .filter((url) => url !== ownUrl);
+}
+
 /**
  * Cron jobs act on mail without a webhook, so a copy that stands by must skip
  * them too. Returns a response to send instead when any Outlook mailbox on this

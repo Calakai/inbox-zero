@@ -3,8 +3,7 @@ import prisma from "@/utils/prisma";
 import { hasPostCronSecret } from "@/utils/cron";
 import { withError } from "@/utils/middleware";
 import { captureException } from "@/utils/error";
-import { takeOverMailbox } from "@/utils/outlook/mailbox-claim";
-import { createManagedOutlookSubscription } from "@/utils/outlook/subscription-manager";
+import { moveMailboxHere } from "@/utils/outlook/mailbox-auto-switch";
 
 // Called by the local launcher (`inbox start --takeover`) to move mailbox
 // ownership to this copy on purpose.
@@ -23,19 +22,9 @@ export const POST = withError("outlook/watch/takeover", async (request) => {
 
   const results = [];
   for (const { id: emailAccountId } of emailAccounts) {
-    const { releasedHosts } = await takeOverMailbox({
-      emailAccountId,
-      logger: request.logger,
-    });
-    const subscription = await createManagedOutlookSubscription({
-      emailAccountId,
-      logger: request.logger,
-      forceRefresh: true,
-    });
     results.push({
       emailAccountId,
-      releasedHosts,
-      watching: Boolean(subscription),
+      ...(await moveMailboxHere({ emailAccountId, logger: request.logger })),
     });
   }
 

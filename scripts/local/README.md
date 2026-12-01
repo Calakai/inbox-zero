@@ -43,6 +43,7 @@ Two copies (say the Mac and the PC) on one Outlook mailbox would both run your r
 - If both copies hold a webhook, the host named in `MAILBOX_PRIMARY_HOST` keeps it (set the same value on every copy; here the PC), and the other drops its own. Without it, the host name that sorts first wins. Both sides reach the same answer without talking to each other.
 - Every cron job checks ownership with Microsoft first, uncached, so a copy that was just taken over stops at its next job. If Microsoft can't be reached, a copy repeats its last answer, so a copy that was standing by keeps standing by.
 - Set `MAILBOX_PRIMARY_HOST` on every copy before restarting any of them. Two copies with different values can both decide they own the mailbox.
+- The mailbox moves by itself: every copy's cron calls `/api/outlook/watch/auto-switch` every 5 minutes. A backup takes over once the owner's webhook address has failed 3 checks in a row (about 15 minutes; a short blip moves nothing), and the primary takes it back the first time it runs again. Without `MAILBOX_PRIMARY_HOST` nothing hands it back.
 - `inbox start --takeover` removes the other copies' webhooks and claims the mailbox here. The other copy notices within about 10 minutes and stands by.
 - `inbox start` also warns when another copy answers on the tailnet at `:8443`.
 - `inbox status` shows `mailbox: owned by this copy` or `mailbox: STANDBY, owned by <host>`.

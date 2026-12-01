@@ -249,14 +249,15 @@ for r in json.load(sys.stdin).get("results", []):
         print("mailbox:  STANDBY, owned by " + ", ".join(r.get("ownerHosts", [])) + " (inbox start --takeover moves it here)")'
 }
 
-# The old cron container's seven loops, with the same endpoints and intervals.
+# The old cron container's seven loops, with the same endpoints and intervals, plus the mailbox auto-switch.
 cron_loop() {
   local secret
   secret="$(cron_secret)"
   [ -n "$secret" ] || die "CRON_SECRET is not set in $ENV_FILE"
   local paths=(/api/cron/scheduled-actions /api/cron/automation-jobs /api/follow-up-reminders
-    /api/resend/digest/all /api/meeting-briefs /api/meeting-recorder/schedule /api/watch/all)
-  local every=(900 900 3600 1800 900 300 21600)
+    /api/resend/digest/all /api/meeting-briefs /api/meeting-recorder/schedule /api/watch/all
+    /api/outlook/watch/auto-switch)
+  local every=(900 900 3600 1800 900 300 21600 300)
   local next=() i now code
   now=$(date +%s)
   # Stagger the first run by a minute so the app is warm.
