@@ -193,6 +193,7 @@
 
         "ADMINS",
         "WEBHOOK_URL",
+        "MAILBOX_PRIMARY_HOST",
         "MCP_SERVER_URL_OVERRIDES",
         "MCP_ALLOW_PRIVATE_IPS",
         "COMPOSIO_API_KEY",

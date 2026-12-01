@@ -1,19 +1,19 @@
 import type { Client } from "@microsoft/microsoft-graph-client";
 import type { Subscription } from "@microsoft/microsoft-graph-types";
 import { NextResponse } from "next/server";
+import { env } from "@/env";
 import { getOutlookClientForEmailId } from "@/utils/email-account-client";
 import type { Logger } from "@/utils/logger";
 import prisma from "@/utils/prisma";
-import { redis } from "@/utils/redis";
 import { getOutlookNotificationUrl } from "@/utils/outlook/watch";
 import { withMicrosoftGraphWriteRetry } from "@/utils/outlook/retry";
 
 // Each self-hosted copy points its Outlook webhook at its own address, and
 // Microsoft lists every webhook the app holds for the mailbox. That list is the
 // only state two copies with separate databases share, so it decides which copy
-// owns the mailbox. The others stand by so rules never run twice.
-
-const CLAIM_CACHE_TTL_SECONDS = 10 * 60;
+// owns the mailbox. The others stand by so rules never run twice. The answer
+// is never cached: a cached "owner" would let a copy that was just taken over
+// keep running cron jobs alongside the new owner.
 
 export type MailboxClaim =
   | { status: "owner" }
@@ -45,6 +45,7 @@ export async function checkMailboxClaim({
     ownHost: getHost(ownUrl),
     hasOwnSubscription: ownSubscriptions.length > 0,
     otherHosts,
+    primaryHost: env.MAILBOX_PRIMARY_HOST,
   });
 
   if (claim.status === "standby" && ownSubscriptions.length > 0) {
@@ -58,7 +59,6 @@ export async function checkMailboxClaim({
     }
   }
 
-  await cacheClaim(emailAccountId, claim, logger);
   return claim;
 }
 
@@ -78,8 +78,6 @@ export async function takeOverMailbox({
   for (const subscription of others) {
     await deleteSubscription(client, subscription.id, logger);
   }
-
-  await cacheClaim(emailAccountId, { status: "owner" }, logger);
 
   return {
     releasedHosts: [...new Set(others.map((s) => getHost(s.notificationUrl)))],
@@ -110,7 +108,7 @@ export async function getStandbyEmailAccounts(logger: Logger) {
   const standby: { id: string; userId: string; ownerHosts: string[] }[] = [];
 
   for (const { id, userId } of emailAccounts) {
-    const claim = await getCachedOrCheckClaim(id, logger);
+    const claim = await checkClaimOrFailOpen(id, logger);
     if (claim?.status === "standby") {
       logger.warn("Skipping cron job: mailbox owned by another copy", {
         emailAccountId: id,
@@ -127,52 +125,36 @@ export function resolveClaim({
   ownHost,
   hasOwnSubscription,
   otherHosts,
+  primaryHost,
 }: {
   ownHost: string;
   hasOwnSubscription: boolean;
   otherHosts: string[];
+  primaryHost?: string;
 }): MailboxClaim {
   if (otherHosts.length === 0) return { status: "owner" };
   if (!hasOwnSubscription) return { status: "standby", ownerHosts: otherHosts };
 
-  // Both copies hold a webhook. Both must reach the same answer without
-  // talking to each other, so the alphabetically first host keeps it.
+  // Both copies hold a webhook and must reach the same answer without talking
+  // to each other: the configured primary keeps it, else the first host by name.
+  if (ownHost === primaryHost) return { status: "owner" };
+  if (primaryHost && otherHosts.includes(primaryHost))
+    return { status: "standby", ownerHosts: otherHosts };
   const sorted = [...otherHosts].sort();
   if (ownHost < sorted[0]) return { status: "owner" };
   return { status: "standby", ownerHosts: otherHosts };
 }
 
-async function getCachedOrCheckClaim(
+async function checkClaimOrFailOpen(
   emailAccountId: string,
   logger: Logger,
 ): Promise<MailboxClaim | null> {
-  try {
-    const cached = await redis.get<MailboxClaim>(getClaimKey(emailAccountId));
-    if (cached) return cached;
-  } catch (error) {
-    logger.warn("Failed to read mailbox claim cache", { error });
-  }
-
   try {
     return await checkMailboxClaim({ emailAccountId, logger });
   } catch (error) {
     // Failing open keeps a single copy working when Microsoft is unreachable.
     logger.warn("Failed to check mailbox claim", { emailAccountId, error });
     return null;
-  }
-}
-
-async function cacheClaim(
-  emailAccountId: string,
-  claim: MailboxClaim,
-  logger: Logger,
-) {
-  try {
-    await redis.set(getClaimKey(emailAccountId), claim, {
-      ex: CLAIM_CACHE_TTL_SECONDS,
-    });
-  } catch (error) {
-    logger.warn("Failed to cache mailbox claim", { error });
   }
 }
 
@@ -233,8 +215,4 @@ function getHost(url: string) {
   } catch {
     return url;
   }
-}
-
-function getClaimKey(emailAccountId: string) {
-  return `outlook-mailbox-claim:${emailAccountId}`;
 }

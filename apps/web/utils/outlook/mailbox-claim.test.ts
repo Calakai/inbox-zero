@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestLogger } from "@/__tests__/helpers";
 import { getOutlookClientForEmailId } from "@/utils/email-account-client";
 import prisma from "@/utils/prisma";
-import { redis } from "@/utils/redis";
 import {
   checkMailboxClaim,
   getStandbyEmailAccounts,
@@ -14,12 +13,13 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/utils/prisma", () => ({
   default: { emailAccount: { findMany: vi.fn() } },
 }));
-vi.mock("@/utils/redis", () => ({
-  redis: { get: vi.fn(), set: vi.fn() },
-}));
 vi.mock("@/utils/email-account-client", () => ({
   getOutlookClientForEmailId: vi.fn(),
 }));
+const testEnv = vi.hoisted(() => ({
+  MAILBOX_PRIMARY_HOST: undefined as string | undefined,
+}));
+vi.mock("@/env", () => ({ env: testEnv }));
 vi.mock("@/utils/outlook/watch", () => ({
   getOutlookNotificationUrl: () =>
     new URL("https://mac.example.ts.net/api/outlook/webhook"),
@@ -36,6 +36,7 @@ describe("mailbox claim", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    testEnv.MAILBOX_PRIMARY_HOST = undefined;
     deleted = [];
     subscriptions = [];
     const client = {
@@ -92,6 +93,30 @@ describe("mailbox claim", () => {
     expect(deleted).toEqual([]);
   });
 
+  it("lets the primary host win a conflict even when it sorts later", async () => {
+    testEnv.MAILBOX_PRIMARY_HOST = "pc.example.ts.net";
+    subscriptions = [subscription("mine", MAC), subscription("theirs", PC)];
+
+    const claim = await checkMailboxClaim({ emailAccountId, logger });
+
+    expect(claim).toEqual({
+      status: "standby",
+      ownerHosts: ["pc.example.ts.net"],
+    });
+    expect(deleted).toEqual(["mine"]);
+  });
+
+  it("keeps the mailbox as the primary host in a conflict", async () => {
+    testEnv.MAILBOX_PRIMARY_HOST = "mac.example.ts.net";
+    const ZED = "https://zed.example.ts.net/api/outlook/webhook";
+    subscriptions = [subscription("mine", MAC), subscription("zed", ZED)];
+
+    const claim = await checkMailboxClaim({ emailAccountId, logger });
+
+    expect(claim).toEqual({ status: "owner" });
+    expect(deleted).toEqual([]);
+  });
+
   it("drops its own webhook when it loses a conflict", async () => {
     const ZED = "https://zed.example.ts.net/api/outlook/webhook";
     vi.doMock("@/utils/outlook/watch", () => ({
@@ -121,7 +146,6 @@ describe("mailbox claim", () => {
 
   describe("standby accounts", () => {
     beforeEach(() => {
-      vi.mocked(redis.get).mockResolvedValue(null);
       vi.mocked(prisma.emailAccount.findMany).mockResolvedValue([
         { id: "owned", userId: "user-1" },
         { id: "standing-by", userId: "user-2" },
@@ -151,6 +175,30 @@ describe("mailbox claim", () => {
         {
           id: "standing-by",
           userId: "user-2",
+          ownerHosts: ["pc.example.ts.net"],
+        },
+      ]);
+    });
+
+    it("stands by on the next cron check after another copy takes over", async () => {
+      vi.mocked(prisma.emailAccount.findMany).mockResolvedValue([
+        { id: "account-1", userId: "user-1" },
+      ] as never);
+      let live = [subscription("mine", MAC)];
+      vi.mocked(getOutlookClientForEmailId).mockResolvedValue({
+        getClient: () => ({
+          api: () => ({ get: async () => ({ value: live }) }),
+        }),
+      } as never);
+
+      await expect(getStandbyEmailAccounts(logger)).resolves.toEqual([]);
+
+      live = [subscription("theirs", PC)];
+
+      await expect(getStandbyEmailAccounts(logger)).resolves.toEqual([
+        {
+          id: "account-1",
+          userId: "user-1",
           ownerHosts: ["pc.example.ts.net"],
         },
       ]);

@@ -18,7 +18,7 @@ One command starts the whole Inbox Zero stack on a production build. It replaces
 
 1. Starts OrbStack (Docker).
 2. Starts the Postgres, Redis and Redis-HTTP containers.
-3. Keeps the old `web`, `cron` and `worker` containers stopped.
+3. Removes the old prebuilt `web`, `cron` and `worker` containers (their cron has no standby check). The compose file one folder up keeps `web` and `cron` behind the `legacy-prebuilt` profile so a plain `docker compose up` can't recreate them.
 4. Starts Ollama.
 5. Builds if the code changed (a changed `NEXT_PUBLIC_*` value counts), then runs `next start` on port 3000, bound to this Mac only (127.0.0.1).
 6. Starts a local cron loop with the 7 jobs the old cron container ran:
@@ -40,7 +40,8 @@ Then it turns on Tailscale Serve for private phone access (see below), checks th
 Two copies (say the Mac and the PC) on one Outlook mailbox would both run your rules on every new email. Each copy points its Outlook webhook at its own address, and Microsoft lists every webhook the app holds for the mailbox. That list decides the owner:
 
 - A copy whose address doesn't hold the live webhook stands by. It doesn't renew its webhook, and the cron jobs answer `{"skipped":"standby"}` instead of acting on mail.
-- If both copies hold a webhook, the one whose host name sorts first keeps it, and the other drops its own. Both sides reach the same answer without talking to each other.
+- If both copies hold a webhook, the host named in `MAILBOX_PRIMARY_HOST` keeps it (set the same value on every copy; here the PC), and the other drops its own. Without it, the host name that sorts first wins. Both sides reach the same answer without talking to each other.
+- Every cron job checks ownership with Microsoft first, uncached, so a copy that was just taken over stops at its next job.
 - `inbox start --takeover` removes the other copies' webhooks and claims the mailbox here. The other copy notices within about 10 minutes and stands by.
 - `inbox start` also warns when another copy answers on the tailnet at `:8443`.
 - `inbox status` shows `mailbox: owned by this copy` or `mailbox: STANDBY, owned by <host>`.
