@@ -26,6 +26,8 @@ import {
 import {
   archiveFolderForMcp,
   archiveFolderInputShape,
+  moveThreadForMcp,
+  moveThreadInputShape,
   createDraftForMcp,
   createDraftInputShape,
   deleteFolderForMcp,
@@ -105,7 +107,7 @@ export async function handleMcpServerRequest(
     { name: `${BRAND_NAME} MCP`, version: "1.0.0" },
     {
       instructions:
-        "Use list_email_accounts when targeting a specific inbox. Search and read tools return mail; create_draft saves a mailbox draft and never sends; update_thread archives or marks threads; label_thread adds or removes a label; list_folders, archive_folder, move_folder_to_inbox and delete_folder manage Outlook folders; mark_read marks a whole Outlook folder or one sender's mail read; run_rules runs the user's rules on one email. Rule and stats tools accept emailAccountId or emailAddress and default to the first linked account.",
+        "Use list_email_accounts when targeting a specific inbox. Search and read tools return mail; create_draft saves a mailbox draft and never sends; update_thread archives or marks threads; move_thread files a thread into a custom Outlook folder; label_thread adds or removes a label; list_folders, archive_folder, move_folder_to_inbox and delete_folder manage Outlook folders; mark_read marks a whole Outlook folder or one sender's mail read; run_rules runs the user's rules on one email. Rule and stats tools accept emailAccountId or emailAddress and default to the first linked account.",
     },
   );
 
@@ -297,6 +299,26 @@ export async function handleMcpServerRequest(
         threadId: String(args.threadId),
         labelName: String(args.labelName),
         remove: args.remove === true,
+        ...accountSelector(args),
+        logger: toolLogger,
+      }),
+    ),
+  );
+
+  server.registerTool(
+    "move_thread",
+    {
+      title: "Move thread",
+      description:
+        "Move one thread into one of the user's own Outlook folders (not Inbox, Archive or Deleted Items; use update_thread for those), by thread ID and a folder name or folderId from list_folders. Moving it out of the inbox is how a thread is filed; it can be moved back with update_thread unarchive. An unknown or ambiguous folder name fails and lists close matches; folders are never created. Outlook only; Gmail has labels, use label_thread. Nothing is deleted or sent.",
+      inputSchema: moveThreadInputShape,
+      annotations: { ...mailboxWriteAnnotations, title: "Move thread" },
+    },
+    runWriteTool("move_thread", "Move thread", async (args) =>
+      moveThreadForMcp({
+        userId,
+        threadId: String(args.threadId),
+        folderId: String(args.folderId),
         ...accountSelector(args),
         logger: toolLogger,
       }),

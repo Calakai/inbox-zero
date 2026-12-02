@@ -216,6 +216,7 @@ describe("MCP tool permissions and rule writes", () => {
     "create_draft",
     "update_thread",
     "label_thread",
+    "move_thread",
     "archive_folder",
     "move_folder_to_inbox",
     "mark_read",

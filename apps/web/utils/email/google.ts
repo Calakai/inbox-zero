@@ -2163,7 +2163,7 @@ export class GmailProvider implements EmailProvider {
   async moveThreadToFolder(
     _threadId: string,
     _ownerEmail: string,
-    _folderName: string,
+    _folderId: string,
   ): Promise<void> {
     this.logger.warn("Moving thread to folder is not supported for Gmail");
   }

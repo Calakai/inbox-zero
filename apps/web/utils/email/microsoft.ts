@@ -2531,6 +2531,7 @@ export class OutlookProvider implements EmailProvider {
     threadId: string,
     ownerEmail: string,
     folderId: string,
+    options?: ThreadChangeOptions,
   ): Promise<void> {
     await archiveThread({
       client: this.client,
@@ -2538,6 +2539,7 @@ export class OutlookProvider implements EmailProvider {
       ownerEmail,
       actionSource: "automation",
       folderId,
+      requireChange: options?.requireChange,
       logger: this.logger,
     });
   }

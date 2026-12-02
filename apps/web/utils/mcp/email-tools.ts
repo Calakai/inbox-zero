@@ -16,6 +16,7 @@ import {
   labelThreadSummary,
   markReadSummary,
   moveFolderToInboxSummary,
+  moveThreadSummary,
   runRulesSummary,
   updateThreadSummary,
 } from "@/utils/mcp/summaries";
@@ -166,6 +167,22 @@ const folderInputShape = {
 };
 
 export const archiveFolderInputShape = folderInputShape;
+
+export const moveThreadInputShape = {
+  ...mcpAccountSelectorShape,
+  threadId: z
+    .string()
+    .trim()
+    .min(1)
+    .describe("threadId from search_inbox or read_thread."),
+  folderId: z
+    .string()
+    .trim()
+    .min(1)
+    .describe(
+      "Destination folder name or folderId, as list_folders shows them; prefer the name. Must be a custom folder: use update_thread for Archive, Inbox or Deleted Items.",
+    ),
+};
 
 export const moveFolderToInboxInputShape = folderInputShape;
 
@@ -471,6 +488,87 @@ export async function updateThreadForMcp({
     emailAccount,
     threadId,
     action,
+    applied: true,
+  };
+}
+
+export async function moveThreadForMcp({
+  userId,
+  threadId,
+  folderId,
+  emailAccountId,
+  emailAddress,
+  logger,
+}: {
+  userId: string;
+  threadId: string;
+  folderId: string;
+  emailAccountId?: string;
+  emailAddress?: string;
+  logger: Logger;
+}) {
+  const { emailAccount, emailProvider, folders } =
+    await getOutlookFoldersForMcp({
+      userId,
+      emailAccountId,
+      emailAddress,
+      logger,
+    });
+
+  const folder = findFolder(folders, folderId);
+  if (folder.systemType)
+    throw new SafeError(
+      `Not moved: "${folder.path}" is a system folder; use update_thread to archive, unarchive or trash.`,
+    );
+
+  // The move can empty folders no tool showed the model, so every folder the
+  // thread leaves is recorded first, as update_thread does.
+  let sourceFolderIds: string[];
+  try {
+    sourceFolderIds = await emailProvider.getThreadFolderIds(threadId);
+  } catch (error) {
+    logger.warn("Could not read the folders a thread sits in", { error });
+    throw new SafeError(
+      "Not moved: could not check which folders this thread is in for the delete check; nothing was moved.",
+    );
+  }
+  if (sourceFolderIds.length === 0)
+    throw new SafeError(
+      "Not moved: the conversation was not found or has no messages; nothing was moved.",
+    );
+  const recorded = await Promise.all(
+    sourceFolderIds.map((id) =>
+      markFolderHeldMail({
+        emailAccountId: emailAccount.id,
+        folderId: id,
+        logger,
+      }),
+    ),
+  );
+  if (recorded.includes(false))
+    throw new SafeError(
+      "Not moved: could not record this thread's folders for the delete check; nothing was moved.",
+    );
+
+  try {
+    await emailProvider.moveThreadToFolder(
+      threadId,
+      emailAccount.email,
+      folder.id,
+      { requireChange: true },
+    );
+  } catch (error) {
+    if (error instanceof OutlookThreadNotFoundError)
+      throw new SafeError(error.message);
+    throw error;
+  }
+
+  return {
+    summary: moveThreadSummary({ path: folder.path }),
+    emailAccount,
+    threadId,
+    folderId: folder.id,
+    path: folder.path,
     applied: true,
   };
 }
@@ -1128,8 +1226,15 @@ function findFolder(folders: OutlookFlatFolder[], nameOrId: string) {
       );
   }
 
+  const close = folders
+    .filter((folder) => {
+      const name = folder.displayName.toLowerCase();
+      return name.includes(wanted) || wanted.includes(name);
+    })
+    .slice(0, 5)
+    .map((folder) => `"${folder.path}"`);
   throw new SafeError(
-    `Folder "${nameOrId}" not found. Call list_folders for current folder names.`,
+    `Folder "${nameOrId}" not found.${close.length > 0 ? ` Close matches: ${close.join(", ")}.` : ""} Call list_folders for current folder names.`,
   );
 }
 

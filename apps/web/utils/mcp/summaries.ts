@@ -110,6 +110,10 @@ export function updateThreadSummary({
   }
 }
 
+export function moveThreadSummary({ path }: { path: string }) {
+  return `Moved 1 conversation to "${path}"; move it back with update_thread unarchive or move_thread.`;
+}
+
 export function labelThreadSummary({
   labelName,
   removed,

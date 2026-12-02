@@ -441,7 +441,8 @@ export interface EmailProvider {
   moveThreadToFolder(
     threadId: string,
     ownerEmail: string,
-    folderName: string,
+    folderId: string,
+    options?: ThreadChangeOptions,
   ): Promise<void>;
   readonly name: "google" | "microsoft";
   removeDraftAttachment(
