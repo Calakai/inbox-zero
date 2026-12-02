@@ -18,6 +18,7 @@ import {
   listFoldersForMcp,
   markReadForMcp,
   moveFolderToInboxForMcp,
+  moveThreadForMcp,
   readThreadForMcp,
   runRulesForMcp,
   searchInboxForMcp,
@@ -693,6 +694,165 @@ describe("MCP email tools", () => {
         markMessagesReadState,
       };
     }
+
+    describe("moveThreadForMcp", () => {
+      const tree = [
+        ...folderTree,
+        folder({ id: "important", displayName: "Important" }),
+        folder({ id: "important-2", displayName: "Important Later" }),
+        folder({
+          id: "clients",
+          displayName: "Clients",
+          childFolderCount: 1,
+          childFolders: [folder({ id: "dup-a", displayName: "Work" })],
+        }),
+        folder({
+          id: "parent",
+          displayName: "Parent",
+          childFolderCount: 1,
+          childFolders: [folder({ id: "dup-b", displayName: "Work" })],
+        }),
+      ];
+
+      function mockMove(options: { sourceFolders?: string[] } = {}) {
+        const moveThreadToFolder = vi.fn().mockResolvedValue(undefined);
+        const getThreadFolderIds = vi
+          .fn()
+          .mockResolvedValue(options.sourceFolders ?? ["inbox"]);
+        vi.mocked(resolveMcpEmailAccount).mockResolvedValue(outlookAccount);
+        vi.mocked(createEmailProvider).mockResolvedValue({
+          getFolders: vi.fn().mockResolvedValue(tree),
+          getThreadFolderIds,
+          moveThreadToFolder,
+        } as never);
+        return { moveThreadToFolder };
+      }
+
+      it("moves the thread into a folder named by display name", async () => {
+        const { moveThreadToFolder } = mockMove();
+
+        const result = await moveThreadForMcp({
+          userId: "user_1",
+          threadId: "thread-9",
+          folderId: "important",
+          logger,
+        });
+
+        expect(moveThreadToFolder).toHaveBeenCalledWith(
+          "thread-9",
+          outlookAccount.email,
+          "important",
+          { requireChange: true },
+        );
+        expect(result).toMatchObject({ applied: true, path: "Important" });
+        expect(result.summary).toContain('"Important"');
+      });
+
+      it("resolves a folder by id as well as by name", async () => {
+        const { moveThreadToFolder } = mockMove();
+        await moveThreadForMcp({
+          userId: "user_1",
+          threadId: "t",
+          folderId: "receipts",
+          logger,
+        });
+        expect(moveThreadToFolder).toHaveBeenCalledWith(
+          "t",
+          outlookAccount.email,
+          "receipts",
+          { requireChange: true },
+        );
+      });
+
+      it("lists close matches for an unknown name and moves nothing", async () => {
+        const { moveThreadToFolder } = mockMove();
+
+        await expect(
+          moveThreadForMcp({
+            userId: "user_1",
+            threadId: "t",
+            folderId: "Importan",
+            logger,
+          }),
+        ).rejects.toThrow('Close matches: "Important"');
+        await expect(
+          moveThreadForMcp({
+            userId: "user_1",
+            threadId: "t",
+            folderId: "Important stuff",
+            logger,
+          }),
+        ).rejects.toThrow(SafeError);
+        expect(moveThreadToFolder).not.toHaveBeenCalled();
+      });
+
+      it("refuses an ambiguous name and a system folder", async () => {
+        const { moveThreadToFolder } = mockMove();
+
+        await expect(
+          moveThreadForMcp({
+            userId: "user_1",
+            threadId: "t",
+            folderId: "Work",
+            logger,
+          }),
+        ).rejects.toThrow("matches more than one folder");
+        await expect(
+          moveThreadForMcp({
+            userId: "user_1",
+            threadId: "t",
+            folderId: "Inbox",
+            logger,
+          }),
+        ).rejects.toThrow("system folder");
+        expect(moveThreadToFolder).not.toHaveBeenCalled();
+      });
+
+      it("refuses a missing thread without moving", async () => {
+        const { moveThreadToFolder } = mockMove({ sourceFolders: [] });
+        await expect(
+          moveThreadForMcp({
+            userId: "user_1",
+            threadId: "gone",
+            folderId: "important",
+            logger,
+          }),
+        ).rejects.toThrow("not found or has no messages");
+        expect(moveThreadToFolder).not.toHaveBeenCalled();
+      });
+
+      it("refuses a Gmail account, which has labels not folders", async () => {
+        vi.mocked(resolveMcpEmailAccount).mockResolvedValue(emailAccount);
+        await expect(
+          moveThreadForMcp({
+            userId: "user_1",
+            threadId: "t",
+            folderId: "important",
+            logger,
+          }),
+        ).rejects.toThrow("only available for Outlook");
+        expect(createEmailProvider).not.toHaveBeenCalled();
+      });
+
+      it("keeps the source folder from being deleted without the user's yes", async () => {
+        mockMove({ sourceFolders: ["receipts"] });
+        await moveThreadForMcp({
+          userId: "user_1",
+          threadId: "t",
+          folderId: "important",
+          logger,
+        });
+        const sourceKey = createRateLimitKey([
+          "mcp",
+          "folder-held-mail",
+          outlookAccount.id,
+          createHash("sha256").update("receipts").digest("hex"),
+        ]);
+        expect(vi.mocked(redis.set).mock.calls.map(([key]) => key)).toContain(
+          sourceKey,
+        );
+      });
+    });
 
     it("lists nested folders and marks only empty custom folders deletable", async () => {
       mockOutlook();
