@@ -14,7 +14,7 @@ const SEARCH_INBOX_MAX_PAGES = 10;
 // Pages are by position, so mail changed between pages makes the next page skip
 // mail; the hint says so where the model is about to act on the results.
 export const NEXT_PAGE_HINT =
-  "More results exist. Call search_inbox again with the same query, folderId and account, and pageToken set to nextPageToken. Page through everything before archiving, moving or marking results, since that shifts the pages; or act first and then search again without pageToken.";
+  "More results exist. Call search_inbox again with the same query, folderId, account and maxResults, and pageToken set to nextPageToken. Page through everything before archiving, moving or marking results, since that shifts the pages; or act first and then search again without pageToken.";
 
 // A provider's next-page token resumes after a whole page, so a page cannot be
 // cut short without skipping mail: pages are fetched whole, and another only
@@ -28,18 +28,20 @@ export async function searchPages(
     pageToken,
   }: { query: string; folderId?: string; limit: number; pageToken?: string },
 ) {
+  // An Outlook next-page token keeps the size of the first request.
+  const pageSize = Math.min(limit, SEARCH_PAGE_SIZE);
   const messages: ParsedMessage[] = [];
   let nextPageToken = pageToken;
   for (let page = 0; page < SEARCH_INBOX_MAX_PAGES; page++) {
     const result = await emailProvider.searchMessages({
       query,
       folderId,
-      maxResults: Math.min(limit - messages.length, SEARCH_PAGE_SIZE),
+      maxResults: pageSize,
       pageToken: nextPageToken,
     });
     messages.push(...result.messages);
     nextPageToken = result.nextPageToken;
-    if (!nextPageToken || messages.length + SEARCH_PAGE_SIZE > limit) break;
+    if (!nextPageToken || messages.length + pageSize > limit) break;
   }
   return { messages, nextPageToken };
 }

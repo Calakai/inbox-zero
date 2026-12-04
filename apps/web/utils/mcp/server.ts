@@ -179,7 +179,7 @@ export async function handleMcpServerRequest(
     {
       title: "Search inbox",
       description:
-        "Search one inbox, or one Outlook folder by folder name or folderId, and return message metadata and snippets, as many as maxResults allows. When hasMore is true there are more: call search_inbox again with the same query, folderId and account, and pageToken set to nextPageToken. Does not return full message bodies, send email, or change mail. Results may carry amounts (currency amounts as written in the email) and dueDate (a stated due or payment date, as written); each is left out when the email states none.",
+        "Search one inbox, or one Outlook folder by folder name or folderId, and return message metadata and snippets, as many as maxResults allows. When hasMore is true there are more: follow nextPage. Does not return full message bodies, send email, or change mail. Results may carry amounts (currency amounts as written in the email) and dueDate (a stated due or payment date, as written); each is left out when the email states none.",
       inputSchema: searchInboxInputShape,
       annotations: { ...mailboxReadAnnotations, title: "Search inbox" },
     },
