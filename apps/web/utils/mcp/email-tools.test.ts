@@ -92,12 +92,13 @@ describe("MCP email tools", () => {
     const result = await searchInboxForMcp({
       userId: "user_1",
       query: "from:contact@example.com",
+      maxResults: 20,
       logger,
     });
 
     expect(searchMessages).toHaveBeenCalledWith({
       query: "from:contact@example.com",
-      maxResults: 10,
+      maxResults: 20,
       pageToken: undefined,
     });
     expect(result.hasMore).toBe(true);
@@ -1507,7 +1508,7 @@ describe("MCP email tools", () => {
             folderId: "Receipts",
             logger,
           });
-          expect(searched.messages).toHaveLength(2);
+          expect(searched.messages).toHaveLength(3);
 
           await expect(
             deleteFolderForMcp({

@@ -10,7 +10,7 @@ Connect to the Inbox Zero MCP server configured in `mcp.json` (OAuth, Streamable
 ## Tools
 
 - `list_email_accounts` first when the user has more than one inbox. Pass `emailAccountId` or `emailAddress` on later calls.
-- `search_inbox` for message metadata and snippets. Do not treat snippets as full bodies.
+- `search_inbox` for message metadata and snippets, 40 per call by default and up to 100 with `maxResults`. Do not treat snippets as full bodies. When `hasMore` is true, call it again with the same query, folder and account and `pageToken` set to `nextPageToken`. Pages are by position: do not archive, move or mark results between pages (page through everything first, or act and then search again without `pageToken`).
 - `read_thread` for truncated plain-text bodies after you have a `threadId`.
 - `create_draft` to save a mailbox draft. This does not send. Never invent a send tool. For a reply, pass the `messageId` you are answering as `replyToMessageId` so the draft lands in that thread.
 - `update_thread` archives, unarchives or marks a thread read/unread; `label_thread` adds or removes an existing label; `run_rules` previews (apply=false) or applies your rules on one email. `update_thread` and `label_thread` never delete or send; `run_rules` with apply=true does exactly what the matched rule does for new mail.
