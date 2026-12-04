@@ -149,6 +149,25 @@ describe("mcp-server", () => {
     expect(response).toBeInstanceOf(Response);
   });
 
+  it("lets the thread tools take a list of thread IDs and search take up to 100 results", async () => {
+    await handleMcpServerRequest(
+      new Request("http://localhost/mcp", { method: "POST" }),
+      { userId: "user_1", scopes: ["mcp:read", "mcp:write"] } as never,
+    );
+    const inputSchema = (name: string) =>
+      registerTool.mock.calls.find(([toolName]) => toolName === name)?.[1]
+        .inputSchema;
+
+    for (const name of ["update_thread", "label_thread", "move_thread"])
+      expect(inputSchema(name)).toHaveProperty("threadIds");
+    expect(inputSchema("search_inbox").maxResults.safeParse(100).success).toBe(
+      true,
+    );
+    expect(inputSchema("search_inbox").maxResults.safeParse(101).success).toBe(
+      false,
+    );
+  });
+
   it("registers mail client tools only when the mail client UI is installed", async () => {
     const request = () =>
       handleMcpServerRequest(
@@ -420,6 +439,45 @@ describe("MCP write tool summaries", () => {
       "Not moved: the conversation was not found or has no messages; nothing was moved.",
     );
     expect(archiveThread).not.toHaveBeenCalled();
+  });
+
+  it("a list of threads comes back as one result with its counts and failures", async () => {
+    vi.mocked(createEmailProvider).mockResolvedValueOnce({
+      archiveThread: vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("Service unavailable")),
+    } as never);
+    const tool = await getTool("update_thread", ["mcp:write"]);
+
+    const result = (await tool({
+      threadIds: ["t1", "t2"],
+      action: "archive",
+    })) as ToolResult;
+
+    const json = JSON.parse(result.content[0].text);
+    expect(Object.keys(json)[0]).toBe("summary");
+    expect(json).toMatchObject({
+      summary:
+        "Archived 1 of 2 conversations; unarchive moves them back; 1 could not be changed (t2; see failed).",
+      requested: 2,
+      succeeded: 1,
+      failed: [
+        {
+          threadId: "t2",
+          reason: "Service unavailable; this thread may be partly changed.",
+        },
+      ],
+    });
+  });
+
+  it("refuses a thread call that names no thread, as a refusal", async () => {
+    const tool = await getTool("update_thread", ["mcp:write"]);
+
+    await expect(tool({ action: "archive" })).rejects.toHaveProperty(
+      "message",
+      "Give a threadId, or threadIds for several threads; nothing was changed.",
+    );
   });
 
   it.each([

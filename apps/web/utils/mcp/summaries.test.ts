@@ -6,11 +6,14 @@ import {
   deleteFolderSummary,
   deleteRuleSummary,
   emails,
+  labelThreadsSummary,
   labelThreadSummary,
   markReadSummary,
   moveFolderToInboxSummary,
+  moveThreadsSummary,
   runRulesSummary,
   updateRuleSummary,
+  updateThreadsSummary,
   updateThreadSummary,
 } from "./summaries";
 
@@ -331,6 +334,154 @@ describe("labelThreadSummary", () => {
     ],
   ])("%s", (_case, input, expected) => {
     expect(labelThreadSummary(input)).toBe(expected);
+  });
+});
+
+describe("summaries for a list of threads", () => {
+  const failedIds = (n: number) =>
+    Array.from({ length: n }, (_, i) => `thread${"x".repeat(i + 1)}`);
+
+  it.each<
+    [
+      string,
+      Omit<Parameters<typeof updateThreadsSummary>[0], "trashFolder">,
+      string,
+    ]
+  >([
+    [
+      "archive, all done",
+      { action: "archive", total: 3, failedThreadIds: [] },
+      "Archived 3 conversations; unarchive moves them back.",
+    ],
+    [
+      "unarchive, all done",
+      { action: "unarchive", total: 2, failedThreadIds: [] },
+      "Unarchived 2 conversations; anything of theirs in Archive is back in the Inbox.",
+    ],
+    [
+      "trash, all done",
+      { action: "trash", total: 2, failedThreadIds: [] },
+      "Moved 2 conversations to Deleted Items; they can be restored.",
+    ],
+    [
+      "mark read, all done",
+      { action: "mark_read", total: 5, failedThreadIds: [] },
+      "Marked 5 conversations read.",
+    ],
+    [
+      "mark unread, one thread",
+      { action: "mark_unread", total: 1, failedThreadIds: [] },
+      "Marked 1 conversation unread.",
+    ],
+    [
+      "some failed",
+      { action: "archive", total: 5, failedThreadIds: failedIds(2) },
+      "Archived 3 of 5 conversations; unarchive moves them back; 2 could not be changed (threadx, threadxx; see failed).",
+    ],
+    [
+      "more failed than are named",
+      { action: "mark_read", total: 10, failedThreadIds: failedIds(5) },
+      "Marked 5 of 10 conversations read; 5 could not be changed (threadx, threadxx, threadxxx, and 2 more; see failed).",
+    ],
+    [
+      "all failed",
+      { action: "archive", total: 2, failedThreadIds: failedIds(2) },
+      "Archived nothing: all 2 conversations could not be changed (threadx, threadxx; see failed).",
+    ],
+    [
+      "the one thread failed",
+      { action: "mark_read", total: 1, failedThreadIds: failedIds(1) },
+      "Marked nothing: the conversation could not be changed (threadx; see failed).",
+    ],
+  ])("update_thread, %s", (_case, input, expected) => {
+    expect(
+      updateThreadsSummary({ ...input, trashFolder: "Deleted Items" }),
+    ).toBe(expected);
+  });
+
+  it("names Trash for a Gmail trash", () => {
+    expect(
+      updateThreadsSummary({
+        action: "trash",
+        trashFolder: "Trash",
+        total: 2,
+        failedThreadIds: [],
+      }),
+    ).toBe("Moved 2 conversations to Trash; they can be restored.");
+  });
+
+  it.each([
+    [
+      { total: 4, failedThreadIds: [] },
+      'Moved 4 conversations to "Clients"; move them back with update_thread unarchive or move_thread.',
+    ],
+    [
+      { total: 4, failedThreadIds: failedIds(1) },
+      'Moved 3 of 4 conversations to "Clients"; move them back with update_thread unarchive or move_thread; 1 could not be changed (threadx; see failed).',
+    ],
+    [
+      { total: 2, failedThreadIds: failedIds(2) },
+      "Moved nothing: all 2 conversations could not be changed (threadx, threadxx; see failed).",
+    ],
+  ])("move_thread %#", (input, expected) => {
+    expect(moveThreadsSummary({ path: "Clients", ...input })).toBe(expected);
+  });
+
+  it.each([
+    [
+      { removed: false, total: 3, messages: 7, failedThreadIds: [] },
+      'Added the label "FYI" to 7 messages in 3 conversations.',
+    ],
+    [
+      { removed: false, total: 3, messages: 4, failedThreadIds: failedIds(1) },
+      'Added the label "FYI" to 4 messages in 2 of 3 conversations; 1 could not be changed (threadx; see failed).',
+    ],
+    [
+      { removed: true, total: 3, messages: 0, failedThreadIds: [] },
+      'The label "FYI" is no longer on 3 conversations.',
+    ],
+    [
+      { removed: true, total: 3, messages: 0, failedThreadIds: failedIds(1) },
+      'The label "FYI" is no longer on 2 of 3 conversations; 1 could not be changed (threadx; see failed).',
+    ],
+    [
+      { removed: false, total: 2, messages: 0, failedThreadIds: failedIds(2) },
+      "Added nothing: all 2 conversations could not be changed (threadx, threadxx; see failed).",
+    ],
+  ])("label_thread %#", (input, expected) => {
+    expect(labelThreadsSummary({ labelName: "FYI", ...input })).toBe(expected);
+  });
+
+  it("states only counts it was given, for every mix of done and failed", () => {
+    for (const total of [1, 2, 7, 100])
+      for (let failed = 0; failed <= total; failed++) {
+        const done = total - failed;
+        const allowed = new Set([done, failed, total, 3]);
+        const sentences = [
+          updateThreadsSummary({
+            action: "archive",
+            trashFolder: "Trash",
+            total,
+            failedThreadIds: failedIds(failed),
+          }),
+          moveThreadsSummary({
+            path: "Clients",
+            total,
+            failedThreadIds: failedIds(failed),
+          }),
+        ];
+        for (const sentence of sentences) {
+          // 3 is how many failed IDs are named before "and N more".
+          const numbers = (
+            sentence.replace(/threadx+/g, "").match(/\d+/g) ?? []
+          ).map(Number);
+          for (const n of numbers)
+            expect(allowed.has(n) || n === failed - 3).toBe(true);
+          // "the conversation" names no number when the only one failed.
+          if (failed > 0 && total > 1) expect(numbers).toContain(failed);
+          if (done === 0) expect(sentence).toMatch(/ nothing/);
+        }
+      }
   });
 });
 

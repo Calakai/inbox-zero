@@ -10,16 +10,35 @@ import { emailToContent } from "@/utils/mail";
 import { resolveMcpEmailAccount } from "@/utils/mcp/account-selection";
 import { extractMailFacts } from "@/utils/mcp/mail-facts";
 import {
+  NEXT_PAGE_HINT,
+  SEARCH_INBOX_DEFAULT_RESULTS,
+  SEARCH_INBOX_MAX_RESULTS,
+  SEARCH_PAGE_SIZE,
+  searchPages,
+} from "@/utils/mcp/search-pages";
+import {
   archiveFolderSummary,
   createDraftSummary,
   deleteFolderSummary,
+  labelThreadsSummary,
   labelThreadSummary,
   markReadSummary,
   moveFolderToInboxSummary,
+  moveThreadsSummary,
   moveThreadSummary,
   runRulesSummary,
+  updateThreadsSummary,
   updateThreadSummary,
 } from "@/utils/mcp/summaries";
+import {
+  changeThread,
+  labelOneThread,
+  moveOneThread,
+  pickThreadTarget,
+  runThreadBatch,
+  threadTargetShape,
+  type ThreadAction,
+} from "@/utils/mcp/thread-changes";
 import {
   flattenOutlookFolders,
   type OutlookFolder,
@@ -30,13 +49,11 @@ import {
   markFoldersSeenHoldingMail,
   wasFolderRecentlyHeldMail,
 } from "@/utils/redis/mcp-folder-held-mail";
-import { OutlookThreadNotFoundError } from "@/utils/outlook/thread-helpers";
 import { textToHtmlParagraphs } from "@/utils/string";
 import type { EmailProvider } from "@/utils/email/types";
 import type { Logger } from "@/utils/logger";
 import type { ParsedMessage } from "@/utils/types";
 
-const SEARCH_INBOX_MAX_RESULTS = 20;
 const READ_THREAD_MAX_MESSAGES = 20;
 const READ_MESSAGE_MAX_LENGTH = 4000;
 const LABEL_NAMES_IN_ERROR = 50;
@@ -70,8 +87,21 @@ export const searchInboxInputShape = {
     .describe(
       "Folder name or folderId, as list_folders shows them; prefer the name, since IDs are long and easy to miscopy. Limits results to that Outlook folder; without a query it lists the folder's mail, newest first.",
     ),
-  maxResults: z.number().int().min(1).max(SEARCH_INBOX_MAX_RESULTS).optional(),
-  pageToken: z.string().optional(),
+  maxResults: z
+    .number()
+    .int()
+    .min(1)
+    .max(SEARCH_INBOX_MAX_RESULTS)
+    .optional()
+    .describe(
+      `How many results to return, default ${SEARCH_INBOX_DEFAULT_RESULTS}, at most ${SEARCH_INBOX_MAX_RESULTS}. Results come in pages of ${SEARCH_PAGE_SIZE}, so a number above ${SEARCH_PAGE_SIZE} rounds down to a whole number of pages. A large page is heavy to read; ask for only what the task needs.`,
+    ),
+  pageToken: z
+    .string()
+    .optional()
+    .describe(
+      "nextPageToken from the previous search_inbox call, to get the next page of the same search.",
+    ),
 };
 
 export const readThreadInputShape = {
@@ -107,11 +137,7 @@ export const createDraftInputShape = {
 
 export const updateThreadInputShape = {
   ...mcpAccountSelectorShape,
-  threadId: z
-    .string()
-    .trim()
-    .min(1)
-    .describe("threadId from search_inbox or read_thread."),
+  ...threadTargetShape,
   action: z
     .enum(["archive", "unarchive", "trash", "mark_read", "mark_unread"])
     .describe(
@@ -121,11 +147,7 @@ export const updateThreadInputShape = {
 
 export const labelThreadInputShape = {
   ...mcpAccountSelectorShape,
-  threadId: z
-    .string()
-    .trim()
-    .min(1)
-    .describe("threadId from search_inbox or read_thread."),
+  ...threadTargetShape,
   labelName: z
     .string()
     .trim()
@@ -170,11 +192,7 @@ export const archiveFolderInputShape = folderInputShape;
 
 export const moveThreadInputShape = {
   ...mcpAccountSelectorShape,
-  threadId: z
-    .string()
-    .trim()
-    .min(1)
-    .describe("threadId from search_inbox or read_thread."),
+  ...threadTargetShape,
   folderId: z
     .string()
     .trim()
@@ -263,10 +281,10 @@ export async function searchInboxForMcp({
         folderId,
       )
     : undefined;
-  const searchResult = await emailProvider.searchMessages({
+  const searchResult = await searchPages(emailProvider, {
     query: query ?? "",
     folderId: folder?.id,
-    maxResults: maxResults ?? 10,
+    limit: maxResults ?? SEARCH_INBOX_DEFAULT_RESULTS,
     pageToken,
   });
 
@@ -296,6 +314,7 @@ export async function searchInboxForMcp({
     folderId: folder?.id,
     nextPageToken: searchResult.nextPageToken,
     hasMore: Boolean(searchResult.nextPageToken),
+    ...(searchResult.nextPageToken ? { nextPage: NEXT_PAGE_HINT } : {}),
     messages: searchResult.messages.map(toSearchResultMessage),
   };
 }
@@ -390,18 +409,21 @@ export async function createDraftForMcp({
 export async function updateThreadForMcp({
   userId,
   threadId,
+  threadIds,
   action,
   emailAccountId,
   emailAddress,
   logger,
 }: {
   userId: string;
-  threadId: string;
-  action: "archive" | "unarchive" | "trash" | "mark_read" | "mark_unread";
+  threadId?: string;
+  threadIds?: string[];
+  action: ThreadAction;
   emailAccountId?: string;
   emailAddress?: string;
   logger: Logger;
 }) {
+  const target = pickThreadTarget({ threadId, threadIds });
   const emailAccount = await resolveMcpEmailAccount({
     userId,
     emailAccountId,
@@ -412,101 +434,61 @@ export async function updateThreadForMcp({
     provider: emailAccount.provider,
     logger,
   });
+  const trashFolder = isMicrosoftProvider(emailAccount.provider)
+    ? "Deleted Items"
+    : "Trash";
+  const change = (id: string) =>
+    changeThread({ emailProvider, emailAccount, threadId: id, action, logger });
 
-  // Archive, unarchive and trash move every message in the conversation, so
-  // they can empty a folder no tool showed the model. Recorded before anything
-  // moves, and a failed read or record stops the move: archive's fallback for a
-  // rejected thread read still moves mail, which would leave that folder
-  // deletable without the user's yes.
-  if (
-    isMicrosoftProvider(emailAccount.provider) &&
-    action !== "mark_read" &&
-    action !== "mark_unread"
-  ) {
-    let folderIds: string[];
-    try {
-      folderIds = await emailProvider.getThreadFolderIds(threadId);
-    } catch (error) {
-      logger.warn("Could not read the folders a thread sits in", { error });
-      throw new SafeError(
-        "Not moved: could not check which folders this thread is in for the delete check; nothing was moved.",
-      );
-    }
-    // The Outlook moves skip a thread with no messages without failing.
-    if (folderIds.length === 0)
-      throw new SafeError(
-        "Not moved: the conversation was not found or has no messages; nothing was moved.",
-      );
-    const recorded = await Promise.all(
-      folderIds.map((folderId) =>
-        markFolderHeldMail({
-          emailAccountId: emailAccount.id,
-          folderId,
-          logger,
-        }),
-      ),
-    );
-    if (recorded.includes(false))
-      throw new SafeError(
-        "Not moved: could not record this thread's folders for the delete check; nothing was moved.",
-      );
-  }
-
-  try {
-    // The summary claims the change, so the provider must fail rather than
-    // return quietly when nothing changed.
-    if (action === "archive")
-      await emailProvider.archiveThread(threadId, emailAccount.email, {
-        requireChange: true,
-      });
-    else if (action === "unarchive")
-      await emailProvider.unarchiveThread(threadId);
-    else if (action === "trash")
-      await emailProvider.trashThread(
-        threadId,
-        emailAccount.email,
-        "automation",
-      );
-    else
-      await emailProvider.markReadThread(threadId, action === "mark_read", {
-        requireChange: true,
-      });
-  } catch (error) {
-    // Nothing changed, so it reaches the client as a refusal.
-    if (error instanceof OutlookThreadNotFoundError)
-      throw new SafeError(error.message);
-    throw error;
-  }
-
-  return {
-    summary: updateThreadSummary({
+  if (target.kind === "one") {
+    await change(target.threadId);
+    return {
+      summary: updateThreadSummary({ action, trashFolder }),
+      emailAccount,
+      threadId: target.threadId,
       action,
-      trashFolder: isMicrosoftProvider(emailAccount.provider)
-        ? "Deleted Items"
-        : "Trash",
+      applied: true,
+    };
+  }
+
+  const { failed } = await runThreadBatch({
+    threadIds: target.threadIds,
+    logger,
+    run: change,
+  });
+  return {
+    summary: updateThreadsSummary({
+      action,
+      trashFolder,
+      total: target.threadIds.length,
+      failedThreadIds: failed.map((thread) => thread.threadId),
     }),
     emailAccount,
-    threadId,
     action,
-    applied: true,
+    requested: target.threadIds.length,
+    succeeded: target.threadIds.length - failed.length,
+    failed,
   };
 }
 
 export async function moveThreadForMcp({
   userId,
   threadId,
+  threadIds,
   folderId,
   emailAccountId,
   emailAddress,
   logger,
 }: {
   userId: string;
-  threadId: string;
+  threadId?: string;
+  threadIds?: string[];
   folderId: string;
   emailAccountId?: string;
   emailAddress?: string;
   logger: Logger;
 }) {
+  const target = pickThreadTarget({ threadId, threadIds });
   const { emailAccount, emailProvider, folders } =
     await getOutlookFoldersForMcp({
       userId,
@@ -521,61 +503,51 @@ export async function moveThreadForMcp({
       `Not moved: "${folder.path}" is a system folder; use update_thread to archive, unarchive or trash.`,
     );
 
-  // The move can empty folders no tool showed the model, so every folder the
-  // thread leaves is recorded first, as update_thread does.
-  let sourceFolderIds: string[];
-  try {
-    sourceFolderIds = await emailProvider.getThreadFolderIds(threadId);
-  } catch (error) {
-    logger.warn("Could not read the folders a thread sits in", { error });
-    throw new SafeError(
-      "Not moved: could not check which folders this thread is in for the delete check; nothing was moved.",
-    );
-  }
-  if (sourceFolderIds.length === 0)
-    throw new SafeError(
-      "Not moved: the conversation was not found or has no messages; nothing was moved.",
-    );
-  const recorded = await Promise.all(
-    sourceFolderIds.map((id) =>
-      markFolderHeldMail({
-        emailAccountId: emailAccount.id,
-        folderId: id,
-        logger,
-      }),
-    ),
-  );
-  if (recorded.includes(false))
-    throw new SafeError(
-      "Not moved: could not record this thread's folders for the delete check; nothing was moved.",
-    );
+  const move = (id: string) =>
+    moveOneThread({
+      emailProvider,
+      emailAccount,
+      threadId: id,
+      folderId: folder.id,
+      logger,
+    });
 
-  try {
-    await emailProvider.moveThreadToFolder(
-      threadId,
-      emailAccount.email,
-      folder.id,
-      { requireChange: true },
-    );
-  } catch (error) {
-    if (error instanceof OutlookThreadNotFoundError)
-      throw new SafeError(error.message);
-    throw error;
+  if (target.kind === "one") {
+    await move(target.threadId);
+    return {
+      summary: moveThreadSummary({ path: folder.path }),
+      emailAccount,
+      threadId: target.threadId,
+      folderId: folder.id,
+      path: folder.path,
+      applied: true,
+    };
   }
 
+  const { failed } = await runThreadBatch({
+    threadIds: target.threadIds,
+    logger,
+    run: move,
+  });
   return {
-    summary: moveThreadSummary({ path: folder.path }),
+    summary: moveThreadsSummary({
+      path: folder.path,
+      total: target.threadIds.length,
+      failedThreadIds: failed.map((thread) => thread.threadId),
+    }),
     emailAccount,
-    threadId,
     folderId: folder.id,
     path: folder.path,
-    applied: true,
+    requested: target.threadIds.length,
+    succeeded: target.threadIds.length - failed.length,
+    failed,
   };
 }
 
 export async function labelThreadForMcp({
   userId,
   threadId,
+  threadIds,
   labelName,
   remove,
   emailAccountId,
@@ -583,13 +555,15 @@ export async function labelThreadForMcp({
   logger,
 }: {
   userId: string;
-  threadId: string;
+  threadId?: string;
+  threadIds?: string[];
   labelName: string;
   remove?: boolean;
   emailAccountId?: string;
   emailAddress?: string;
   logger: Logger;
 }) {
+  const target = pickThreadTarget({ threadId, threadIds });
   const emailAccount = await resolveMcpEmailAccount({
     userId,
     emailAccountId,
@@ -610,32 +584,51 @@ export async function labelThreadForMcp({
     );
   }
 
-  let labelled = 0;
-  if (remove) {
-    await emailProvider.removeThreadLabel(threadId, label.id);
-  } else {
-    const messages = await emailProvider.getThreadMessages(threadId);
-    for (const message of messages) {
-      await emailProvider.labelMessage({
-        messageId: message.id,
-        labelId: label.id,
-        labelName: label.name,
-      });
-      labelled++;
-    }
-  }
+  const labelOne = (id: string) =>
+    labelOneThread({ emailProvider, label, threadId: id, remove });
 
-  return {
-    summary: labelThreadSummary({
+  if (target.kind === "one") {
+    const labelled = await labelOne(target.threadId);
+    return {
+      summary: labelThreadSummary({
+        labelName: label.name,
+        removed: Boolean(remove),
+        messages: labelled,
+      }),
+      emailAccount,
+      threadId: target.threadId,
       labelName: label.name,
       removed: Boolean(remove),
-      messages: labelled,
+      applied: true,
+    };
+  }
+
+  const { results, failed } = await runThreadBatch({
+    threadIds: target.threadIds,
+    logger,
+    run: async (id) => {
+      const labelled = await labelOne(id);
+      if (!remove && labelled === 0)
+        throw new SafeError(
+          "The conversation has no messages, so nothing was labelled.",
+        );
+      return labelled;
+    },
+  });
+  return {
+    summary: labelThreadsSummary({
+      labelName: label.name,
+      removed: Boolean(remove),
+      total: target.threadIds.length,
+      messages: results.reduce((sum, labelled) => sum + labelled, 0),
+      failedThreadIds: failed.map((thread) => thread.threadId),
     }),
     emailAccount,
-    threadId,
     labelName: label.name,
     removed: Boolean(remove),
-    applied: true,
+    requested: target.threadIds.length,
+    succeeded: target.threadIds.length - failed.length,
+    failed,
   };
 }
 
@@ -1255,7 +1248,7 @@ async function collectFolderMessages(
     const page = await emailProvider.searchMessages({
       query: "",
       ...filter,
-      maxResults: SEARCH_INBOX_MAX_RESULTS,
+      maxResults: SEARCH_PAGE_SIZE,
       pageToken,
     });
     for (const message of page.messages)

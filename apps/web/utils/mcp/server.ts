@@ -107,7 +107,7 @@ export async function handleMcpServerRequest(
     { name: `${BRAND_NAME} MCP`, version: "1.0.0" },
     {
       instructions:
-        "Use list_email_accounts when targeting a specific inbox. Search and read tools return mail; create_draft saves a mailbox draft and never sends; update_thread archives or marks threads; move_thread files a thread into a custom Outlook folder; label_thread adds or removes a label; list_folders, archive_folder, move_folder_to_inbox and delete_folder manage Outlook folders; mark_read marks a whole Outlook folder or one sender's mail read; run_rules runs the user's rules on one email. Rule and stats tools accept emailAccountId or emailAddress and default to the first linked account.",
+        "Use list_email_accounts when targeting a specific inbox. Search and read tools return mail; create_draft saves a mailbox draft and never sends; update_thread archives or marks threads; move_thread files a thread into a custom Outlook folder; label_thread adds or removes a label; those three take one threadId or a list of threadIds per call; list_folders, archive_folder, move_folder_to_inbox and delete_folder manage Outlook folders; mark_read marks a whole Outlook folder or one sender's mail read; run_rules runs the user's rules on one email. Rule and stats tools accept emailAccountId or emailAddress and default to the first linked account.",
     },
   );
 
@@ -179,7 +179,7 @@ export async function handleMcpServerRequest(
     {
       title: "Search inbox",
       description:
-        "Search one inbox, or one Outlook folder by folder name or folderId, and return message metadata and snippets. Does not return full message bodies, send email, or change mail. Results may carry amounts (currency amounts as written in the email) and dueDate (a stated due or payment date, as written); each is left out when the email states none.",
+        "Search one inbox, or one Outlook folder by folder name or folderId, and return message metadata and snippets, as many as maxResults allows. When hasMore is true there are more: call search_inbox again with the same query, folderId and account, and pageToken set to nextPageToken. Does not return full message bodies, send email, or change mail. Results may carry amounts (currency amounts as written in the email) and dueDate (a stated due or payment date, as written); each is left out when the email states none.",
       inputSchema: searchInboxInputShape,
       annotations: { ...mailboxReadAnnotations, title: "Search inbox" },
     },
@@ -264,14 +264,14 @@ export async function handleMcpServerRequest(
     {
       title: "Update thread",
       description:
-        "Archive, unarchive, trash, mark read or mark unread one inbox thread by thread ID. Archiving only moves the thread out of the inbox and can be undone with unarchive. Trash moves it to Deleted Items or Trash, where it can still be restored; no tool permanently deletes mail or empties the trash. Nothing is sent.",
+        "Archive, unarchive, trash, mark read or mark unread inbox threads: one with threadId, or many in one call with threadIds (use this for a list of search results). Archiving only moves a thread out of the inbox and can be undone with unarchive. Trash moves it to Deleted Items or Trash, where it can still be restored; no tool permanently deletes mail or empties the trash. Nothing is sent. With threadIds, the result says how many succeeded and lists each thread that failed in failed; send only those again.",
       inputSchema: updateThreadInputShape,
       annotations: { ...mailboxWriteAnnotations, title: "Update thread" },
     },
     runWriteTool("update_thread", "Update thread", async (args) =>
       updateThreadForMcp({
         userId,
-        threadId: String(args.threadId),
+        ...threadTarget(args),
         action: args.action as
           | "archive"
           | "unarchive"
@@ -289,14 +289,14 @@ export async function handleMcpServerRequest(
     {
       title: "Label thread",
       description:
-        "Add or remove an existing label (an Outlook category or Gmail label) on every message in one thread. It never creates or deletes labels; an unknown name fails and lists the existing labels.",
+        "Add or remove an existing label (an Outlook category or Gmail label) on every message in a thread: one with threadId, or many in one call with threadIds. It never creates or deletes labels; an unknown name fails and lists the existing labels. With threadIds, the result says how many succeeded and lists each thread that failed in failed; send only those again.",
       inputSchema: labelThreadInputShape,
       annotations: { ...mailboxWriteAnnotations, title: "Label thread" },
     },
     runWriteTool("label_thread", "Label thread", async (args) =>
       labelThreadForMcp({
         userId,
-        threadId: String(args.threadId),
+        ...threadTarget(args),
         labelName: String(args.labelName),
         remove: args.remove === true,
         ...accountSelector(args),
@@ -310,14 +310,14 @@ export async function handleMcpServerRequest(
     {
       title: "Move thread",
       description:
-        "Move one thread into one of the user's own Outlook folders (not Inbox, Archive or Deleted Items; use update_thread for those), by thread ID and a folder name or folderId from list_folders. Moving it out of the inbox is how a thread is filed; it can be moved back with update_thread unarchive. An unknown or ambiguous folder name fails and lists close matches; folders are never created. Outlook only; Gmail has labels, use label_thread. Nothing is deleted or sent.",
+        "Move threads into one of the user's own Outlook folders (not Inbox, Archive or Deleted Items; use update_thread for those): one with threadId, or many in one call with threadIds, plus a folder name or folderId from list_folders. Moving a thread out of the inbox is how it is filed; it can be moved back with update_thread unarchive. An unknown or ambiguous folder name fails and lists close matches; folders are never created. Outlook only; Gmail has labels, use label_thread. Nothing is deleted or sent. With threadIds, the result says how many succeeded and lists each thread that failed in failed; send only those again.",
       inputSchema: moveThreadInputShape,
       annotations: { ...mailboxWriteAnnotations, title: "Move thread" },
     },
     runWriteTool("move_thread", "Move thread", async (args) =>
       moveThreadForMcp({
         userId,
-        threadId: String(args.threadId),
+        ...threadTarget(args),
         folderId: String(args.folderId),
         ...accountSelector(args),
         logger: toolLogger,
@@ -798,6 +798,15 @@ function toWriteToolError(title: string, error: unknown) {
   return new Error(
     `${title} failed: ${message}. Some changes may have gone through; check with search_inbox or list_folders before saying what changed.`,
   );
+}
+
+function threadTarget(args: Record<string, unknown>) {
+  return {
+    threadId: typeof args.threadId === "string" ? args.threadId : undefined,
+    threadIds: Array.isArray(args.threadIds)
+      ? args.threadIds.map(String)
+      : undefined,
+  };
 }
 
 function accountSelector(args: Record<string, unknown>) {

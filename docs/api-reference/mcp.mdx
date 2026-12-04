@@ -83,11 +83,13 @@ Clients registered without explicit scopes default to read access and refresh to
 - `list_email_accounts`
 - `search_inbox`, `read_thread`
 - `create_draft` (does not send; pass `replyToMessageId` to draft a reply in that thread)
-- `update_thread` (archive, unarchive, mark read or unread), `label_thread` (add or remove an existing label), `run_rules` (preview or apply your rules on one email)
+- `update_thread` (archive, unarchive, trash, mark read or unread), `label_thread` (add or remove an existing label), `move_thread` (file a thread in one of your own Outlook folders), `run_rules` (preview or apply your rules on one email)
 - `list_rules`, `get_rule`, `create_rule`, `update_rule`, `delete_rule`
 - `get_stats_by_period`, `get_response_time_stats`
 
-Search returns metadata and snippets. Use `read_thread` for truncated plain-text bodies. Inbox, rule, and statistics tools accept either `emailAccountId` or `emailAddress`. If neither is supplied, they use the earliest linked account. Use `list_email_accounts` and supply a selector when working with multiple inboxes. Rule updates replace the rule definition.
+Search returns metadata and snippets, 40 results by default and up to 100 with `maxResults`. Results come in pages of 20 (the most Outlook returns per request), so a count above 20 rounds down to a whole number of pages. When `hasMore` is true, call `search_inbox` again with the same query, folder and account and `pageToken` set to the `nextPageToken` from the last result. Pages are by position, so archiving, moving or marking mail between pages makes the next page skip mail: page through everything first, or act and then search again without `pageToken`. Use `read_thread` for truncated plain-text bodies. Inbox, rule, and statistics tools accept either `emailAccountId` or `emailAddress`. If neither is supplied, they use the earliest linked account. Use `list_email_accounts` and supply a selector when working with multiple inboxes. Rule updates replace the rule definition.
+
+`update_thread`, `label_thread` and `move_thread` take either one `threadId` or `threadIds`, up to 100 thread IDs in one call. A list call changes each thread on its own, so one failure does not stop the rest. Its result says how many threads succeeded and lists each one that failed in `failed`, with the reason; send only those again. Threads run four at a time, and any thread not started within 90 seconds is reported as not attempted.
 
 ## Disconnect applications
 
