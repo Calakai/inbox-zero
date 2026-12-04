@@ -40,6 +40,7 @@ import {
 } from "@/components/assistant-chat/step-model";
 import { requiresThreadIds } from "@/utils/ai/assistant/manage-inbox-actions";
 import type { DeleteRuleOutput } from "@/utils/ai/assistant/tools/rules/delete-rule-tool";
+import { PremiumAlertWithData } from "@/components/PremiumAlert";
 
 interface MessagePartProps {
   disableConfirm: boolean;
@@ -544,6 +545,14 @@ export function MessagePart({
     return (
       <ManageSenderCategoryResult key={part.toolCallId} output={part.output} />
     );
+  }
+
+  if (
+    part.type === "tool-startSenderCategorization" &&
+    part.state === "output-available" &&
+    "upgradeRequired" in part.output
+  ) {
+    return <PremiumAlertWithData key={part.toolCallId} className="my-2" />;
   }
 
   return null;

@@ -514,9 +514,20 @@ function getManageInboxLabels(input: unknown, output: unknown): ToolLabels {
     .filter(Boolean)
     .join(", ");
 
+  // A delete waiting on its card, or dismissed there, has not happened.
+  const confirmationState =
+    getField<boolean>(output, "requiresConfirmation") &&
+    (getField<string>(output, "confirmationState") ?? "pending");
+  const bareVerb = getManageInboxBareVerb(action, read);
+  let doneLabel = getManageInboxActionLabel(base);
+  if (confirmationState === "cancelled") doneLabel = `Did not ${bareVerb}`;
+  else if (confirmationState && confirmationState !== "confirmed") {
+    doneLabel = `Asked to ${bareVerb}`;
+  }
+
   return {
     running: `${getManageInboxActionLabel({ ...base, inProgress: true })}…`,
-    done: getManageInboxActionLabel(base),
+    done: doneLabel,
     failed: `Couldn't ${getManageInboxBareVerb(action, read)}`,
     meta: meta || undefined,
   };
@@ -642,6 +653,7 @@ function getSenderCategoryOverviewMeta(output: unknown) {
 }
 
 function getStartSenderCategorizationMeta(output: unknown) {
+  if (getField<boolean>(output, "upgradeRequired")) return "needs AI access";
   if (getField<boolean>(output, "alreadyRunning")) return "already running";
   const queued = getField<number>(output, "totalQueuedSenders") ?? 0;
   return queued > 0 ? count(queued, "sender") : "no senders to categorize";

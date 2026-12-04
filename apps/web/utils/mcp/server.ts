@@ -448,7 +448,7 @@ export async function handleMcpServerRequest(
       {
         title: "Run rules",
         description:
-          "Run the user's enabled rules on one email by message ID and report which rule matches, why, and its actions. apply=false is a preview and changes nothing. apply=true runs the matched rule's actions (for example labelling, archiving or drafting), the same as when new mail arrives; an email that was already processed returns its earlier result instead of running again. Prefer apply=false unless the user asked to apply the rules.",
+          "Run the user's enabled rules on one email by message ID and report which rule matches, why, and its actions. apply=false is a preview and changes nothing. apply=true runs the matched rule's actions (for example labelling, archiving or drafting), the same as when new mail arrives; an email that was already processed returns its earlier result instead of running again, except that actions which failed are retried. Prefer apply=false unless the user asked to apply the rules.",
         inputSchema: runRulesInputShape,
         annotations: { ...ruleWriteAnnotations, title: "Run rules" },
       },

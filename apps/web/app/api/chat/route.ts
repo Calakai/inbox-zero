@@ -399,11 +399,13 @@ export const POST = withEmailAccount("chat", async (request) => {
         const startedAt = Date.now();
         let responseMessage: UIMessage | null = null;
         let runFailed = false;
+        let failureReason: string | undefined;
 
         for await (const chunk of result.toUIMessageStream({
           sendFinish: false,
           onError: (error) => {
             runLogger.error("Assistant chat step failed", { error });
+            captureException(error, { extra: { chatId: chat.id } });
             return getStreamErrorText(error);
           },
           messageMetadata: ({ part }) =>
@@ -421,6 +423,7 @@ export const POST = withEmailAccount("chat", async (request) => {
           // user message is already saved, so the failure is shown as a reply.
           if (chunk.type === "error") {
             runFailed = true;
+            failureReason = chunk.errorText;
             continue;
           }
           writer.write(chunk);
@@ -457,7 +460,10 @@ export const POST = withEmailAccount("chat", async (request) => {
         writer.write({
           type: "text-delta",
           id: noticePartId,
-          delta: `\n\n${notice}`,
+          delta:
+            notice === RUN_FAILED_NOTICE && failureReason
+              ? `\n\n${notice}\n\n${failureReason}`
+              : `\n\n${notice}`,
         });
         writer.write({ type: "text-end", id: noticePartId });
       },

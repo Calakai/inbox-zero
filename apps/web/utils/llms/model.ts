@@ -347,7 +347,6 @@ function selectModel(
           provider: Provider.CLAUDE_CODE,
           modelName,
         }),
-        providerOptions: getLocalThinkingProviderOptions("openai-compatible"),
       };
     }
     case Provider.BEDROCK: {
