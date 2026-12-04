@@ -420,12 +420,17 @@ function getToolLabels(part: ToolLikePart): ToolLabels {
         "sender categories",
         getSenderCategoryOverviewMeta(output),
       );
-    case "startSenderCategorization":
-      return plain(
+    case "startSenderCategorization": {
+      const labels = plain(
         ["Starting", "Started", "start"],
         "sender categorization",
         getStartSenderCategorizationMeta(output),
       );
+      // Blocked on an upgrade is not a started run.
+      return getField<boolean>(output, "upgradeRequired")
+        ? { ...labels, done: "Did not start sender categorization" }
+        : labels;
+    }
     case "getSenderCategorizationStatus":
       return plain(
         CHECK,
@@ -506,7 +511,9 @@ function getManageInboxLabels(input: unknown, output: unknown): ToolLabels {
     : (getField<number>(output, "successCount") ??
       getField<number>(output, "requestedCount"));
   const failed = getField<number>(output, "failedCount");
-  const noun = isSenderAction ? "sender" : "email";
+  let noun = isSenderAction ? "sender" : "email";
+  // Matches what the delete drafts card counts.
+  if (action === "delete_drafts") noun = "conversation";
   const meta = [
     typeof done === "number" ? count(done, noun) : undefined,
     failed ? `${failed} failed` : undefined,
