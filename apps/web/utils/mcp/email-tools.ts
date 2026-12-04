@@ -10,6 +10,13 @@ import { emailToContent } from "@/utils/mail";
 import { resolveMcpEmailAccount } from "@/utils/mcp/account-selection";
 import { extractMailFacts } from "@/utils/mcp/mail-facts";
 import {
+  NEXT_PAGE_HINT,
+  SEARCH_INBOX_DEFAULT_RESULTS,
+  SEARCH_INBOX_MAX_RESULTS,
+  SEARCH_PAGE_SIZE,
+  searchPages,
+} from "@/utils/mcp/search-pages";
+import {
   archiveFolderSummary,
   createDraftSummary,
   deleteFolderSummary,
@@ -36,7 +43,6 @@ import type { EmailProvider } from "@/utils/email/types";
 import type { Logger } from "@/utils/logger";
 import type { ParsedMessage } from "@/utils/types";
 
-const SEARCH_INBOX_MAX_RESULTS = 20;
 const READ_THREAD_MAX_MESSAGES = 20;
 const READ_MESSAGE_MAX_LENGTH = 4000;
 const LABEL_NAMES_IN_ERROR = 50;
@@ -70,8 +76,21 @@ export const searchInboxInputShape = {
     .describe(
       "Folder name or folderId, as list_folders shows them; prefer the name, since IDs are long and easy to miscopy. Limits results to that Outlook folder; without a query it lists the folder's mail, newest first.",
     ),
-  maxResults: z.number().int().min(1).max(SEARCH_INBOX_MAX_RESULTS).optional(),
-  pageToken: z.string().optional(),
+  maxResults: z
+    .number()
+    .int()
+    .min(1)
+    .max(SEARCH_INBOX_MAX_RESULTS)
+    .optional()
+    .describe(
+      `How many results to return, default ${SEARCH_INBOX_DEFAULT_RESULTS}, at most ${SEARCH_INBOX_MAX_RESULTS}. Results come in pages of ${SEARCH_PAGE_SIZE}, so a number above ${SEARCH_PAGE_SIZE} rounds down to a whole number of pages. A large page is heavy to read; ask for only what the task needs.`,
+    ),
+  pageToken: z
+    .string()
+    .optional()
+    .describe(
+      "nextPageToken from the previous search_inbox call, to get the next page of the same search.",
+    ),
 };
 
 export const readThreadInputShape = {
@@ -263,10 +282,10 @@ export async function searchInboxForMcp({
         folderId,
       )
     : undefined;
-  const searchResult = await emailProvider.searchMessages({
+  const searchResult = await searchPages(emailProvider, {
     query: query ?? "",
     folderId: folder?.id,
-    maxResults: maxResults ?? 10,
+    limit: maxResults ?? SEARCH_INBOX_DEFAULT_RESULTS,
     pageToken,
   });
 
@@ -296,6 +315,7 @@ export async function searchInboxForMcp({
     folderId: folder?.id,
     nextPageToken: searchResult.nextPageToken,
     hasMore: Boolean(searchResult.nextPageToken),
+    ...(searchResult.nextPageToken ? { nextPage: NEXT_PAGE_HINT } : {}),
     messages: searchResult.messages.map(toSearchResultMessage),
   };
 }
@@ -1255,7 +1275,7 @@ async function collectFolderMessages(
     const page = await emailProvider.searchMessages({
       query: "",
       ...filter,
-      maxResults: SEARCH_INBOX_MAX_RESULTS,
+      maxResults: SEARCH_PAGE_SIZE,
       pageToken,
     });
     for (const message of page.messages)
