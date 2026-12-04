@@ -19,6 +19,7 @@ import { Progress } from "@/components/ui/progress";
 import { useBulkInboxActionJob } from "@/hooks/useBulkInboxActionJob";
 import { useAccount } from "@/providers/EmailAccountProvider";
 import { useChat } from "@/providers/ChatProvider";
+import { useSettleStep } from "@/components/assistant-chat/use-settle-step";
 import {
   cancelBulkInboxActionJob,
   confirmAssistantBulkInboxAction,
@@ -71,6 +72,7 @@ export function BulkInboxActionCard({
 }) {
   const { emailAccountId } = useAccount();
   const { chatId } = useChat();
+  const settleStep = useSettleStep(toolCallId);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isDismissing, setIsDismissing] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
@@ -119,6 +121,10 @@ export function BulkInboxActionCard({
         return;
       }
       setConfirmedJobId(confirmedId);
+      settleStep({
+        confirmationState: "confirmed",
+        confirmationResult: result?.data?.confirmationResult,
+      });
     } catch {
       setErrorMessage("Couldn't start the cleanup. Try again.");
     } finally {
@@ -141,6 +147,7 @@ export function BulkInboxActionCard({
         return;
       }
       setDismissed(true);
+      settleStep({ confirmationState: "cancelled" });
     } catch {
       setErrorMessage("Couldn't cancel the cleanup. Try again.");
     } finally {
@@ -249,7 +256,7 @@ export function BulkInboxActionCard({
   return (
     <Card data-testid="bulk-inbox-action-card" className={CARD_WIDTH}>
       <CardHeader className="space-y-1 border-b px-4 py-3.5">
-        <h3 className="text-sm font-semibold leading-tight">
+        <h3 className="break-words text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
           {getTitle({ output, verb: copy.verb })}
         </h3>
         {senders.length > 0 && (
@@ -277,7 +284,7 @@ export function BulkInboxActionCard({
               <ChevronDownIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-180" />
             </Button>
           </CollapsibleTrigger>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               size="sm"

@@ -293,8 +293,6 @@ function getFailure(part: ToolLikePart): { reason?: string } | null {
 
 function needsAction(output: unknown) {
   if (!isRecord(output)) return false;
-  // A split delete asks with its own field.
-  if (isRecord(output.pendingDelete)) return true;
   if (output.requiresConfirmation !== true) return false;
   const state = output.confirmationState ?? "pending";
   return state === "pending" || state === "processing";

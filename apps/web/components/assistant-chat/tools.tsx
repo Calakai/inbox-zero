@@ -60,6 +60,7 @@ import { useMailSettings } from "@/hooks/useMailSettings";
 import { useAction } from "next-safe-action/hooks";
 import { useAccount } from "@/providers/EmailAccountProvider";
 import { useChat } from "@/providers/ChatProvider";
+import { useSettleStep } from "@/components/assistant-chat/use-settle-step";
 import { ExpandableText } from "@/components/ExpandableText";
 import {
   EmailLookupProvider,
@@ -656,6 +657,7 @@ function EmailActionResult({
   const { t, i18n } = useLingui();
   const { emailAccountId, provider, userEmail } = useAccount();
   const { chatId, persistedMessageIds } = useChat();
+  const settleStep = useSettleStep(toolCallId);
   const [isConfirming, setIsConfirming] = useState(false);
   const [confirmationResultOverride, setConfirmationResultOverride] =
     useState<EmailConfirmationResult | null>(null);
@@ -762,6 +764,10 @@ function EmailActionResult({
       }
 
       setConfirmationResultOverride(parsed);
+      settleStep({
+        confirmationState: "confirmed",
+        confirmationResult: parsed,
+      });
       toastSuccess({
         description: i18n._(getAssistantEmailSuccessMessage(actionType)),
       });
@@ -992,6 +998,7 @@ export function PendingCreateRuleToolCard({
   const { t } = useLingui();
   const { emailAccountId } = useAccount();
   const { chatId } = useChat();
+  const settleStep = useSettleStep(toolCallId);
   const [isConfirming, setIsConfirming] = useState(false);
   const [ruleIdOverride, setRuleIdOverride] = useState<string | null>(null);
 
@@ -1026,6 +1033,7 @@ export function PendingCreateRuleToolCard({
       }
 
       setRuleIdOverride(createdId);
+      settleStep({ confirmationState: "confirmed" });
       toastSuccess({ description: t`Rule created and enabled.` });
     } catch {
       toastError({ description: t`Could not create this rule.` });
@@ -1082,6 +1090,7 @@ export function PendingTrashThreadsCard({
   const { t } = useLingui();
   const { emailAccountId } = useAccount();
   const { chatId } = useChat();
+  const settleStep = useSettleStep(toolCallId);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isDismissing, setIsDismissing] = useState(false);
   const [dismissed, setDismissed] = useState(false);
@@ -1185,6 +1194,7 @@ export function PendingTrashThreadsCard({
         return;
       }
       setLocalResult(confirmationResult);
+      settleStep({ confirmationState: "confirmed", confirmationResult });
     } catch {
       toastError({ description: confirmError });
     } finally {
@@ -1206,6 +1216,7 @@ export function PendingTrashThreadsCard({
         return;
       }
       setDismissed(true);
+      settleStep({ confirmationState: "cancelled" });
     } catch {
       toastError({ description: t`Could not cancel. Try again.` });
     } finally {
@@ -1293,6 +1304,7 @@ export function PendingSaveMemoryToolCard({
   const { t } = useLingui();
   const { emailAccountId } = useAccount();
   const { chatId } = useChat();
+  const settleStep = useSettleStep(toolCallId);
   const [isConfirming, setIsConfirming] = useState(false);
   const [confirmedAtOverride, setConfirmedAtOverride] = useState<string | null>(
     null,
@@ -1348,6 +1360,7 @@ export function PendingSaveMemoryToolCard({
 
       setConfirmedAtOverride(confirmationResult.confirmedAt);
       setDeduplicatedOverride(Boolean(confirmationResult.deduplicated));
+      settleStep({ confirmationState: "confirmed", confirmationResult });
       toastSuccess({
         description: confirmationResult.deduplicated
           ? t`Memory was already saved.`
@@ -1645,6 +1658,7 @@ export function PendingUpdateRuleToolCard({
 }) {
   const { emailAccountId } = useAccount();
   const { chatId } = useChat();
+  const settleStep = useSettleStep(toolCallId);
   const [isConfirming, setIsConfirming] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
 
@@ -1681,6 +1695,7 @@ export function PendingUpdateRuleToolCard({
       }
 
       setConfirmed(true);
+      settleStep({ confirmationState: "confirmed" });
       toastSuccess({ description: "Rule updated." });
     } catch {
       toastError({ description: "Could not update this rule." });
