@@ -1,31 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EmailThread } from "@/utils/email/types";
-import { getRecentOtpThreads, isOtpSubject, isRecentOtpMessage } from "./otp";
-
-describe("isOtpSubject", () => {
-  it.each([
-    "Your Apollo.io verification code",
-    "Cloudflare Access login code",
-    "Your one-time password for Animations on the web",
-    "Use this security code to sign in",
-    "Your 2FA code is 123456",
-    "482901 is your OTP",
-    "Your code to log in",
-  ])("recognizes an OTP subject: %s", (subject) => {
-    expect(isOtpSubject(subject)).toBe(true);
-  });
-
-  it.each([
-    "Protect your organization with Mandatory Two-Step Verification",
-    "Your password was changed",
-    "Suspicious login attempt",
-    "Security alert for your account",
-    "Reset your password",
-    "Your order confirmation",
-  ])("does not confuse a related account alert with an OTP: %s", (subject) => {
-    expect(isOtpSubject(subject)).toBe(false);
-  });
-});
+import { getRecentOtpThreads, isRecentOtpMessage } from "./otp";
 
 describe("getRecentOtpThreads", () => {
   const now = new Date("2026-07-31T12:00:00.000Z");

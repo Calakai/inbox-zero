@@ -842,6 +842,36 @@ describe("OutlookProvider.getLatestMessageInThread", () => {
 });
 
 describe("OutlookProvider snapshot mutations", () => {
+  it("waits for other started restores before reporting a failed Outlook move", async () => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const failed = Object.assign(new Error("Move failed"), { statusCode: 400 });
+    const api = vi.fn((path: string) => ({
+      async post() {
+        if (path.includes("/one/")) throw failed;
+        started.resolve();
+        await finish.promise;
+      },
+    }));
+    const provider = new OutlookProvider(
+      { getClient: () => ({ api }) } as never,
+      createTestLogger(),
+    );
+    let rejected = false;
+    const result = provider.unarchiveMessages(["one", "two"]).catch((error) => {
+      rejected = true;
+      return error;
+    });
+    await started.promise;
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(rejected).toBe(false);
+    } finally {
+      finish.resolve();
+    }
+    await expect(result).resolves.toBe(failed);
+  });
+
   it.each([
     ["archiveMessages", "archive"],
     ["trashMessages", "deleteditems"],
@@ -991,6 +1021,73 @@ describe("OutlookProvider.removeThreadLabels", () => {
     expect(patch.mock.calls).toEqual([
       ["/me/messages/labeled", { categories: ["Work"] }],
     ]);
+  });
+});
+
+describe("OutlookProvider.getMessagesBatch", () => {
+  it("fills the folder and category caches once before fetching", async () => {
+    const provider = new OutlookProvider({} as never, createTestLogger());
+    const calls: string[] = [];
+    getFolderIdsMock.mockImplementation(async () => {
+      calls.push("folders");
+      return {};
+    });
+    vi.spyOn(outlookMessageModule, "getCategoryMap").mockImplementation(
+      async () => {
+        calls.push("categories");
+        return new Map();
+      },
+    );
+    vi.spyOn(provider, "getMessage").mockImplementation(async (messageId) => {
+      calls.push(`message:${messageId}`);
+      return { id: messageId } as never;
+    });
+
+    await provider.getMessagesBatch(["a", "b", "c"]);
+
+    expect(calls.slice(0, 2).sort()).toEqual(["categories", "folders"]);
+    expect(calls.slice(2).sort()).toEqual([
+      "message:a",
+      "message:b",
+      "message:c",
+    ]);
+  });
+
+  it("makes no requests for an empty batch", async () => {
+    const provider = new OutlookProvider({} as never, createTestLogger());
+    const getMessage = vi.spyOn(provider, "getMessage");
+
+    await expect(provider.getMessagesBatch([])).resolves.toEqual([]);
+
+    expect(getFolderIdsMock).not.toHaveBeenCalled();
+    expect(getMessage).not.toHaveBeenCalled();
+  });
+
+  it("fetches messages with bounded concurrency and keeps input order", async () => {
+    const provider = new OutlookProvider({} as never, createTestLogger());
+    vi.spyOn(outlookMessageModule, "getCategoryMap").mockResolvedValue(
+      new Map(),
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.spyOn(provider, "getMessage").mockImplementation(async (messageId) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      // The first message finishes last, so a result list built in completion
+      // order would not match the input order.
+      await new Promise((resolve) =>
+        setTimeout(resolve, messageId === "message-0" ? 20 : 1),
+      );
+      inFlight--;
+      return { id: messageId } as never;
+    });
+    const ids = Array.from({ length: 20 }, (_, index) => `message-${index}`);
+
+    const messages = await provider.getMessagesBatch(ids);
+
+    expect(messages.map((message) => message.id)).toEqual(ids);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(maxInFlight).toBeGreaterThan(1);
   });
 });
 
@@ -1212,6 +1309,35 @@ describe("OutlookProvider reply history", () => {
 });
 
 describe("OutlookProvider.getThreadsWithQuery", () => {
+  it("includes Bcc-only sent recipients only when requested", async () => {
+    const message = createMessage({
+      id: "sent-bcc",
+      conversationId: "bcc-thread",
+      parentFolderId: "sent-folder-id",
+    });
+    message.toRecipients = [
+      { emailAddress: { address: "other@elsewhere.example" } },
+    ];
+    message.bccRecipients = [
+      { emailAddress: { address: "CONTACT@OUTSIDE.EXAMPLE" } },
+    ];
+    const client = createMockOutlookClient([], {
+      folderIdCache: { sentitems: "sent-folder-id" },
+      responsesByApiPath: {
+        "/me/mailFolders/sentitems/messages": () => ({ value: [message] }),
+      },
+    });
+    const provider = new OutlookProvider(client);
+    const query = { type: "sent", toEmail: "contact@outside.example" };
+
+    expect((await provider.getThreadsWithQuery({ query })).threads).toEqual([]);
+    const result = await provider.getThreadsWithQuery({
+      query,
+      includeBccRecipients: true,
+    });
+    expect(result.threads.map(({ id }) => id)).toEqual(["bcc-thread"]);
+  });
+
   it("pages domain filters without dropping inbox, unread, or date constraints", async () => {
     const next =
       "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=domain";
@@ -1252,6 +1378,41 @@ describe("OutlookProvider.getThreadsWithQuery", () => {
     expect(client.getRequestLog()[0].filter).toContain("receivedDateTime lt");
     expect(client.getRequestLog()[0].filter).not.toContain("from/emailAddress");
     expect(client.getRequestLog()[1].apiPath).toBe(next);
+  });
+
+  it("keeps only mail addressed to the recipient filter in To or Cc", async () => {
+    const message = (id: string, to: string, cc?: string) => {
+      const result = createMessage({
+        id,
+        conversationId: id,
+        parentFolderId: "inbox-folder-id",
+      });
+      result.toRecipients = [{ emailAddress: { address: to } }];
+      result.ccRecipients = cc ? [{ emailAddress: { address: cc } }] : [];
+      return result;
+    };
+    const client = createMockOutlookClient([], {
+      responsesByApiPath: {
+        "/me/messages": {
+          value: [
+            message("to", "security@rakazo.com"),
+            message("cc", "me@example.com", "Hello@Rakazo.com"),
+            message("other", "me@example.com", "hello@notrakazo.com"),
+          ],
+        },
+      },
+    });
+    const provider = new OutlookProvider(client);
+    const ids = async (toEmail: string) =>
+      (
+        await provider.getThreadsWithQuery({
+          query: { type: "inbox", toEmail },
+        })
+      ).threads
+        .map((thread) => thread.id)
+        .sort();
+    expect(await ids("@rakazo.com")).toEqual(["cc", "to"]);
+    expect(await ids("hello@rakazo.com")).toEqual(["cc"]);
   });
 
   it.each([
@@ -1438,11 +1599,30 @@ describe("OutlookProvider.getThreadsWithQuery", () => {
       getThreadParticipantNames(
         [...(thread?.participantMessages ?? []), ...(thread?.messages ?? [])],
         "owner@example.com",
+        "me",
       ),
     ).toEqual(["Dana Example", "me"]);
     expect(thread?.messages.map((message) => message.id)).toEqual([
       "inbox-message",
     ]);
+  });
+
+  it("skips participant lookups for metadata pages that do not need them", async () => {
+    const batchPost = vi.fn();
+    const client = createMockOutlookClient(
+      [createMessage({ id: "message-1", conversationId: "thread-1" })],
+      { categoryMapCache: new Map(), batchPost },
+    );
+    const provider = new OutlookProvider(client, createTestLogger());
+
+    const result = await provider.getThreadsWithQuery({
+      query: { type: "inbox" },
+      messageFormat: "metadata",
+      skipParticipantMessages: true,
+    });
+
+    expect(result.threads.map((thread) => thread.id)).toEqual(["thread-1"]);
+    expect(batchPost).not.toHaveBeenCalled();
   });
 
   it("omits message bodies from metadata list requests", async () => {
@@ -2015,6 +2195,18 @@ describe("OutlookProvider.searchThreads", () => {
     expect(result.threads.map((thread) => thread.id)).toEqual(["thread-1"]);
   });
 
+  it("keeps # and & in a typed search instead of cutting the query off", async () => {
+    const client = createMockOutlookClient([]);
+    const provider = new OutlookProvider(client);
+
+    await provider.searchThreads({ query: "Ticket #4521 C&A" });
+
+    const searchRequest = client
+      .getRequestLog()
+      .find((request) => request.apiPath === "/me/messages");
+    expect(searchRequest?.search).toBe('"Ticket #4521 C&A"');
+  });
+
   it("sends single advanced-search fields as quoted KQL", async () => {
     const client = createMockOutlookClient([]);
     const provider = new OutlookProvider(client);
@@ -2278,11 +2470,19 @@ function createMockOutlookClient(
         let orderbyValue: string | undefined;
         const request = {
           filter: (value: string) => {
-            filterValue = value;
+            // Record what Graph receives, since the SDK puts the value in the URL as-is.
+            filterValue =
+              new URL(
+                `https://graph.microsoft.com/?$filter=${value}`,
+              ).searchParams.get("$filter") ?? undefined;
             return request;
           },
           search: (value: string) => {
-            searchValue = value;
+            // Record what Graph receives, since the SDK puts the value in the URL as-is.
+            searchValue =
+              new URL(
+                `https://graph.microsoft.com/?$search=${value}`,
+              ).searchParams.get("$search") ?? undefined;
             return request;
           },
           select: (value: string) => {
@@ -2586,5 +2786,51 @@ describe("OutlookProvider.updateLabel", () => {
 
     expect(patch).toHaveBeenCalledWith({ color: "preset5" });
     expect(invalidateCategoryMapCache).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OutlookProvider.getMessagesBatch", () => {
+  it("skips messages Outlook no longer recognizes and returns the rest", async () => {
+    const provider = new OutlookProvider(
+      createMockOutlookClient([]),
+      createTestLogger(),
+    );
+    const staleIdError = Object.assign(
+      new Error(
+        "Access is denied. Check credentials and try again., The store ID provided isn't an ID of an item.",
+      ),
+      { code: "ErrorAccessDenied", statusCode: 403 },
+    );
+    vi.spyOn(provider, "getMessage").mockImplementation(async (messageId) => {
+      if (messageId === "stale-id") throw staleIdError;
+      return { id: messageId } as Awaited<
+        ReturnType<OutlookProvider["getMessage"]>
+      >;
+    });
+
+    const messages = await provider.getMessagesBatch(["msg-1", "stale-id"]);
+
+    expect(messages.map((message) => message.id)).toEqual(["msg-1"]);
+  });
+
+  it("still fails the batch on errors that are not about a missing message", async () => {
+    const provider = new OutlookProvider(
+      createMockOutlookClient([]),
+      createTestLogger(),
+    );
+    const throttled = Object.assign(new Error("Too many requests"), {
+      code: "TooManyRequests",
+      statusCode: 429,
+    });
+    vi.spyOn(provider, "getMessage").mockImplementation(async (messageId) => {
+      if (messageId === "msg-2") throw throttled;
+      return { id: messageId } as Awaited<
+        ReturnType<OutlookProvider["getMessage"]>
+      >;
+    });
+
+    await expect(provider.getMessagesBatch(["msg-1", "msg-2"])).rejects.toBe(
+      throttled,
+    );
   });
 });

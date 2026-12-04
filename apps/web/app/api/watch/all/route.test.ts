@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
-  clearWatchLapsedErrorIfResolvedMock,
+  clearWatchErrorsIfResolvedMock,
   ensureEmailAccountsWatchedMock,
   envMock,
   getStandbyEmailAccountsMock,
   notifyLapsedWatchesMock,
 } = vi.hoisted(() => ({
-  clearWatchLapsedErrorIfResolvedMock: vi.fn(),
+  clearWatchErrorsIfResolvedMock: vi.fn(),
   ensureEmailAccountsWatchedMock: vi.fn(),
   envMock: { CRON_SECRET: "cron-secret" },
   getStandbyEmailAccountsMock: vi.fn(),
@@ -28,8 +28,8 @@ vi.mock("@/utils/email/notify-lapsed-watches", () => ({
   notifyLapsedWatches: (...args: unknown[]) => notifyLapsedWatchesMock(...args),
 }));
 vi.mock("@/utils/error-messages", () => ({
-  clearWatchLapsedErrorIfResolved: (...args: unknown[]) =>
-    clearWatchLapsedErrorIfResolvedMock(...args),
+  clearWatchErrorsIfResolved: (...args: unknown[]) =>
+    clearWatchErrorsIfResolvedMock(...args),
 }));
 vi.mock("@/utils/middleware", async () => {
   const { createWithErrorTestMiddleware } = await vi.importActual<
@@ -61,7 +61,7 @@ describe("watch all cron route", () => {
     envMock.CRON_SECRET = "cron-secret";
     ensureEmailAccountsWatchedMock.mockResolvedValue([{ status: "success" }]);
     notifyLapsedWatchesMock.mockResolvedValue(undefined);
-    clearWatchLapsedErrorIfResolvedMock.mockResolvedValue(undefined);
+    clearWatchErrorsIfResolvedMock.mockResolvedValue(undefined);
   });
 
   it("renews watches and notifies lapsed ones on the owning copy", async () => {
@@ -76,7 +76,7 @@ describe("watch all cron route", () => {
     });
     expect(ensureEmailAccountsWatchedMock).toHaveBeenCalledTimes(1);
     expect(notifyLapsedWatchesMock).toHaveBeenCalledTimes(1);
-    expect(clearWatchLapsedErrorIfResolvedMock).not.toHaveBeenCalled();
+    expect(clearWatchErrorsIfResolvedMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -96,11 +96,11 @@ describe("watch all cron route", () => {
     });
     expect(ensureEmailAccountsWatchedMock).not.toHaveBeenCalled();
     expect(notifyLapsedWatchesMock).not.toHaveBeenCalled();
-    expect(clearWatchLapsedErrorIfResolvedMock).toHaveBeenCalledTimes(2);
-    expect(clearWatchLapsedErrorIfResolvedMock).toHaveBeenCalledWith(
+    expect(clearWatchErrorsIfResolvedMock).toHaveBeenCalledTimes(2);
+    expect(clearWatchErrorsIfResolvedMock).toHaveBeenCalledWith(
       expect.objectContaining({ userId: "user-1", emailAccountId: "acc-1" }),
     );
-    expect(clearWatchLapsedErrorIfResolvedMock).toHaveBeenCalledWith(
+    expect(clearWatchErrorsIfResolvedMock).toHaveBeenCalledWith(
       expect.objectContaining({ userId: "user-2", emailAccountId: "acc-2" }),
     );
   });

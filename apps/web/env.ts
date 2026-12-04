@@ -287,6 +287,7 @@ const parsedEnv = createEnv({
     APNS_TEAM_ID: z.string().min(1).optional(),
     APNS_PRIVATE_KEY: z.string().min(1).optional(),
     APNS_TOPIC: z.string().min(1).optional(),
+    APNS_MACOS_TOPIC: z.string().min(1).optional(),
     APNS_ENVIRONMENT: z.enum(["sandbox", "production"]).optional(),
     // `fake` records sends in memory instead of contacting Apple. Emulator only.
     APNS_TRANSPORT: z.enum(["apns", "fake"]).optional(),
@@ -356,6 +357,7 @@ const parsedEnv = createEnv({
     HEALTH_API_KEY: z.string().optional(),
     OAUTH_PROXY_URL: z.string().url().optional(),
     MCP_SERVER_ENABLED: booleanString.optional().default(false),
+    MCP_MAILBOX_TOOLS_ENABLED: booleanString.optional().default(true),
     // Optional provider:model for structured decisions, e.g. openrouter:typesafe/jev-1.13
     DEFAULT_DECISION_MODEL: z
       .string()
@@ -480,6 +482,7 @@ const parsedEnv = createEnv({
       .optional()
       .default(false),
     NEXT_PUBLIC_EMAIL_SEND_ENABLED: booleanString.default(true),
+    NEXT_PUBLIC_MAIL_APP_ENABLED: booleanString.default(true),
     NEXT_PUBLIC_WEBHOOK_ACTION_ENABLED: booleanString.optional().default(true),
     NEXT_PUBLIC_SENTRY_DSN: z.string().optional(),
     NEXT_PUBLIC_SUPPORT_EMAIL: z
@@ -594,6 +597,7 @@ const parsedEnv = createEnv({
     NEXT_PUBLIC_GMAIL_OTHER_CONTACTS_ENABLED:
       process.env.NEXT_PUBLIC_GMAIL_OTHER_CONTACTS_ENABLED,
     NEXT_PUBLIC_EMAIL_SEND_ENABLED: process.env.NEXT_PUBLIC_EMAIL_SEND_ENABLED,
+    NEXT_PUBLIC_MAIL_APP_ENABLED: process.env.NEXT_PUBLIC_MAIL_APP_ENABLED,
     NEXT_PUBLIC_WEBHOOK_ACTION_ENABLED:
       process.env.NEXT_PUBLIC_WEBHOOK_ACTION_ENABLED,
     NEXT_PUBLIC_FREE_UNSUBSCRIBE_CREDITS:

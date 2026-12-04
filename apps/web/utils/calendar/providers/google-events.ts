@@ -258,6 +258,8 @@ export class GoogleCalendarEventProvider implements CalendarEventProvider {
   }
 
   private parseEvent(event: calendar_v3.Schema$Event) {
+    // Google sends all-day events with a start date and no start time.
+    const isAllDay = !!event.start?.date && !event.start?.dateTime;
     const startTime = new Date(
       event.start?.dateTime || event.start?.date || Date.now(),
     );
@@ -286,14 +288,27 @@ export class GoogleCalendarEventProvider implements CalendarEventProvider {
       videoConferenceLink,
       startTime,
       endTime,
+      ...(isAllDay ? { isAllDay: true } : {}),
       organizerEmail: event.organizer?.email ?? undefined,
       isOrganizer: event.organizer?.self ?? undefined,
+      userDeclined: getSelfDeclined(event.attendees),
       attendees:
         event.attendees?.map((attendee) => ({
           email: attendee.email || "",
           name: attendee.displayName ?? undefined,
           declined: attendee.responseStatus === "declined",
+          ...(attendee.self ? { self: true } : {}),
         })) || [],
     };
   }
+}
+
+// Unknown (undefined) when the calendar's own entry or its response is missing.
+function getSelfDeclined(
+  attendees: calendar_v3.Schema$EventAttendee[] | undefined,
+): boolean | undefined {
+  const responseStatus = attendees?.find(
+    (attendee) => attendee.self,
+  )?.responseStatus;
+  return responseStatus ? responseStatus === "declined" : undefined;
 }

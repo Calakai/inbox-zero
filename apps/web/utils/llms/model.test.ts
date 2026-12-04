@@ -395,17 +395,36 @@ describe("Models", () => {
       });
     });
 
-    it("should configure Groq model correctly", () => {
+    it.each([
+      "default",
+      "chat",
+    ] as const)("configures the Groq default for %s", (role) => {
       const userAi = defaultUserAi({
         aiApiKey: "user-api-key",
         aiProvider: Provider.GROQ,
-        aiModel: "llama-3.3-70b-versatile",
+        aiModel: null,
       });
 
-      const result = getModel(userAi);
+      const result = getModel(userAi, role);
       expect(result.provider).toBe(Provider.GROQ);
-      expect(result.modelName).toBe("llama-3.3-70b-versatile");
+      expect(result.modelName).toBe("openai/gpt-oss-120b");
       expect(result.model).toBeDefined();
+      expect(result.providerOptions).toEqual({
+        groq: { reasoningEffort: role === "chat" ? "medium" : "low" },
+      });
+    });
+
+    it("sends no reasoning effort for a Groq model that doesn't reason", () => {
+      const result = getModel(
+        defaultUserAi({
+          aiApiKey: "user-api-key",
+          aiProvider: Provider.GROQ,
+          aiModel: "llama-3.1-8b-instant",
+        }),
+      );
+
+      expect(result.modelName).toBe("llama-3.1-8b-instant");
+      expect(result.providerOptions).toBeUndefined();
     });
 
     it("should configure Cerebras chat with medium reasoning effort", () => {
@@ -580,9 +599,12 @@ describe("Models", () => {
       expect(result.providerOptions).toEqual({ ollama: { think } });
     });
 
-    it("should send nothing for Ollama when LOCAL_LLM_THINKING is auto", () => {
+    it.each([
+      "auto",
+      undefined,
+    ] as const)("should send nothing for Ollama when LOCAL_LLM_THINKING is %s", (setting) => {
       setDefaultLlms(Provider.OLLAMA, "llama3.2");
-      vi.mocked(env).LOCAL_LLM_THINKING = "auto";
+      vi.mocked(env).LOCAL_LLM_THINKING = setting!;
 
       const result = getModel(defaultUserAi());
 
@@ -616,9 +638,12 @@ describe("Models", () => {
       });
     });
 
-    it("should send nothing for OpenAI-compatible when LOCAL_LLM_THINKING is auto", () => {
+    it.each([
+      "auto",
+      undefined,
+    ] as const)("should send nothing for OpenAI-compatible when LOCAL_LLM_THINKING is %s", (setting) => {
       setDefaultLlms(Provider.OPENAI_COMPATIBLE, "llama-3.2-3b-instruct");
-      vi.mocked(env).LOCAL_LLM_THINKING = "auto";
+      vi.mocked(env).LOCAL_LLM_THINKING = setting!;
 
       const result = getModel(defaultUserAi());
 

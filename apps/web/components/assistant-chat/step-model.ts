@@ -217,6 +217,9 @@ export function getManageInboxActionLabel({
   if (action === "trash_threads") {
     return inProgress ? "Trashing emails" : "Trashed emails";
   }
+  if (action === "delete_drafts") {
+    return inProgress ? "Deleting drafts" : "Deleted drafts";
+  }
   if (action === "label_threads") {
     return inProgress ? "Labeling emails" : "Labeled emails";
   }
@@ -289,7 +292,10 @@ function getFailure(part: ToolLikePart): { reason?: string } | null {
 }
 
 function needsAction(output: unknown) {
-  if (!isRecord(output) || output.requiresConfirmation !== true) return false;
+  if (!isRecord(output)) return false;
+  // A split delete asks with its own field.
+  if (isRecord(output.pendingDelete)) return true;
+  if (output.requiresConfirmation !== true) return false;
   const state = output.confirmationState ?? "pending";
   return state === "pending" || state === "processing";
 }
@@ -352,6 +358,18 @@ function getToolLabels(part: ToolLikePart): ToolLabels {
       return plain(READ, "rule execution details");
     case "getLearnedPatterns":
       return plain(READ, "learned patterns");
+    case "testRulesOnEmail":
+      return plain(["Testing", "Tested", "test"], "rules on this email");
+    case "controlMailScreen":
+      return plain(UPDATE, "your mail screen");
+    case "manageSplitInbox":
+      return getSplitInboxLabels(input, output);
+    case "bulkManageInbox":
+      return plain(
+        CHECK,
+        "matching emails",
+        getToolSuccessMessage(output) ?? undefined,
+      );
     case "runRulesOnEmail":
       return getRunRulesLabels(input, output);
     case "createRule":
@@ -517,6 +535,8 @@ function getManageInboxBareVerb(
       return "archive emails";
     case "trash_threads":
       return "trash emails";
+    case "delete_drafts":
+      return "delete drafts";
     case "label_threads":
       return "label emails";
     case "remove_label_threads":
@@ -547,6 +567,21 @@ function getRunRulesLabels(input: unknown, output: unknown): ToolLabels {
         : "no rule matched"
       : undefined,
   };
+}
+
+function getSplitInboxLabels(input: unknown, output: unknown): ToolLabels {
+  const action = getField<string>(input, "action");
+  const split = getField<{ name?: string }>(output, "split");
+  const object = quoted("split", split?.name ?? getField(input, "name"));
+  if (action === "create") return plain(CREATE, object);
+  if (action === "delete") {
+    return getDeleteRuleLabels(object, {
+      requiresConfirmation: Boolean(getField(output, "pendingDelete")),
+    });
+  }
+  if (action === "update" || action === "hideFromAll" || action === "showInAll")
+    return plain(UPDATE, object);
+  return plain(READ, "your split inbox");
 }
 
 function getDeleteRuleLabels(object: string, output: unknown): ToolLabels {

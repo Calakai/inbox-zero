@@ -11,14 +11,22 @@ import type {
 import type { ParsedMessage, Attachment } from "@/utils/types";
 import type { OutlookClient } from "@/utils/outlook/client";
 import { OutlookLabel, WELL_KNOWN_FOLDERS } from "./constants";
-import { escapeODataString } from "@/utils/outlook/odata-escape";
+import type { OutlookSystemFolder } from "@/utils/outlook/folders";
+import {
+  encodeODataFilter,
+  escapeODataString,
+} from "@/utils/outlook/odata-escape";
 import { withMicrosoftGraphRetry } from "@/utils/outlook/retry";
 import { isNotFoundError } from "@/utils/outlook/errors";
 import { formatEmailWithName } from "@/utils/email";
 import type { Logger } from "@/utils/logger";
 import { isOutlookThrottlingError } from "@/utils/error";
 import { isMicrosoftEmulationEnabled } from "@/utils/outlook/oauth";
-import { resolveMicrosoftGraphNextLink } from "@/utils/outlook/page-token";
+import {
+  getGraphSkip,
+  isAdvancingGraphNextLink,
+  resolveMicrosoftGraphNextLink,
+} from "@/utils/outlook/page-token";
 
 // Standard fields to select when fetching messages from Microsoft Graph API
 // internetMessageId is the RFC 5322 Message-ID header, needed for cross-provider email threading
@@ -137,7 +145,7 @@ export async function getCategoryMap(
 
 function getOutlookLabels(
   message: Message,
-  folderIds: Record<string, string>,
+  parentFolderType: ParsedMessage["parentFolderType"],
   categoryMap?: Map<string, string>,
 ): string[] {
   const labels: string[] = [];
@@ -157,29 +165,8 @@ function getOutlookLabels(
     labels.push(OutlookLabel.STARRED);
   }
 
-  // Map folder ID to label
-  if (message.parentFolderId) {
-    const folderKey = Object.entries(folderIds).find(
-      ([_, id]) => id === message.parentFolderId,
-    )?.[0];
-
-    if (folderKey) {
-      const FOLDER_TO_LABEL_MAP = {
-        [WELL_KNOWN_FOLDERS.inbox]: OutlookLabel.INBOX,
-        [WELL_KNOWN_FOLDERS.sentitems]: OutlookLabel.SENT,
-        [WELL_KNOWN_FOLDERS.drafts]: OutlookLabel.DRAFT,
-        [WELL_KNOWN_FOLDERS.archive]: OutlookLabel.ARCHIVE,
-        [WELL_KNOWN_FOLDERS.junkemail]: OutlookLabel.SPAM,
-        [WELL_KNOWN_FOLDERS.deleteditems]: OutlookLabel.TRASH,
-      };
-
-      const label =
-        FOLDER_TO_LABEL_MAP[folderKey as keyof typeof FOLDER_TO_LABEL_MAP];
-      if (label) {
-        labels.push(label);
-      }
-    }
-  }
+  if (parentFolderType && parentFolderType !== "unknown")
+    labels.push(parentFolderType);
 
   // Add category labels - map names to IDs when category map is available
   if (message.categories) {
@@ -605,7 +592,20 @@ export async function queryBatchMessages(
         : filteredMessages,
     );
 
-    return { messages, nextPageToken: response["@odata.nextLink"] };
+    const candidateNextLink = response["@odata.nextLink"];
+    if (
+      candidateNextLink &&
+      !isAdvancingGraphNextLink(nextLink, candidateNextLink)
+    ) {
+      // Following a link that repeats the current page would page forever.
+      logger.warn("Stopping Outlook pagination on a non-advancing next link", {
+        skip: getGraphSkip(nextLink),
+        nextSkip: getGraphSkip(candidateNextLink),
+      });
+      return { messages, nextPageToken: undefined };
+    }
+
+    return { messages, nextPageToken: candidateNextLink };
   }
 
   const rawSearchQuery = options.mailboxSearch
@@ -651,11 +651,8 @@ export async function queryBatchMessages(
       metadataFilters: metadataSearch.odataFilters,
     });
 
-    request = request.search(
-      options.mailboxSearch
-        ? encodeURIComponent(effectiveSearchQuery!)
-        : effectiveSearchQuery!,
-    );
+    // The Graph SDK does not URL-encode $search, so a raw "#" or "&" would cut the query off.
+    request = request.search(encodeURIComponent(effectiveSearchQuery!));
 
     const response: { value: Message[]; "@odata.nextLink"?: string } =
       await withMicrosoftGraphRetry(() => request.get(), logger);
@@ -719,7 +716,7 @@ export async function queryBatchMessages(
 
     // Only apply filter if we have something to filter
     if (combinedFilter) {
-      request = request.filter(combinedFilter);
+      request = request.filter(encodeODataFilter(combinedFilter));
     }
 
     // Graph rejects $orderby combined with $filter on sender or metadata
@@ -828,7 +825,7 @@ export async function queryMessagesWithFilters(
   const combinedFilter = combinedFilters.join(" and ");
 
   if (combinedFilter) {
-    request = request.filter(combinedFilter);
+    request = request.filter(encodeODataFilter(combinedFilter));
   }
 
   const response: { value: Message[]; "@odata.nextLink"?: string } =
@@ -1019,7 +1016,9 @@ export async function getMessages(
 
   if (options.query) {
     request = request.filter(
-      `contains(subject, '${escapeODataString(options.query)}')`,
+      encodeODataFilter(
+        `contains(subject, '${escapeODataString(options.query)}')`,
+      ),
     );
   }
 
@@ -1084,7 +1083,7 @@ export function createMessageRequest(
  * Converts Outlook message recipients array to comma-separated string
  * Format: "Name1 <email1@example.com>, Name2 <email2@example.com>"
  */
-function formatRecipientsList(
+export function formatRecipientsList(
   recipients:
     | Array<{
         emailAddress?: { name?: string | null; address?: string | null } | null;
@@ -1119,7 +1118,8 @@ export function convertMessage(
     | "html"
     | undefined;
 
-  const labelIds = getOutlookLabels(message, folderIds, categoryMap);
+  const parentFolderType = getParentFolderType(message, folderIds);
+  const labelIds = getOutlookLabels(message, parentFolderType, categoryMap);
   const date =
     message.receivedDateTime ||
     message.createdDateTime ||
@@ -1172,6 +1172,7 @@ export function convertMessage(
     labelIds,
     inboxSection: normalizeInboxSection(message.inferenceClassification),
     parentFolderId: message.parentFolderId || undefined,
+    parentFolderType,
     internalDate: date,
     historyId: "",
     inline: convertInlineAttachments(message.attachments),
@@ -1184,6 +1185,28 @@ export function convertMessage(
       ccRecipients: message.ccRecipients,
     },
   };
+}
+
+function getParentFolderType(
+  message: Message,
+  folderIds: Record<string, string>,
+): OutlookSystemFolder | "unknown" | null {
+  if (!message.parentFolderId) return "unknown";
+  const folderKey = Object.entries(folderIds).find(
+    ([, id]) => id === message.parentFolderId,
+  )?.[0];
+  const types = {
+    [WELL_KNOWN_FOLDERS.inbox]: OutlookLabel.INBOX,
+    [WELL_KNOWN_FOLDERS.sentitems]: OutlookLabel.SENT,
+    [WELL_KNOWN_FOLDERS.drafts]: OutlookLabel.DRAFT,
+    [WELL_KNOWN_FOLDERS.archive]: OutlookLabel.ARCHIVE,
+    [WELL_KNOWN_FOLDERS.junkemail]: OutlookLabel.SPAM,
+    [WELL_KNOWN_FOLDERS.deleteditems]: OutlookLabel.TRASH,
+  };
+  return (
+    types[folderKey as keyof typeof types] ??
+    (folderIds.inbox && folderIds.archive ? null : "unknown")
+  );
 }
 
 function normalizeInboxSection(value: unknown): ParsedMessage["inboxSection"] {

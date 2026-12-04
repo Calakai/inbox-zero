@@ -8,6 +8,7 @@ import {
   openMail,
   openMailboxFromSidebar,
   readLatestMailMutation,
+  toggleMailLayout,
 } from "./mail-test-helpers";
 
 const commandModifier = process.platform === "darwin" ? "Meta" : "Control";
@@ -38,6 +39,67 @@ test("archives a selected conversation and restores it with undo", async ({
   await undoLastTriage(page);
   await expect(archiveConversation).toBeVisible();
   await expectEngineMutation(page, emailAccountId, "unarchive", ARCHIVE_THREAD);
+});
+
+test("returns to the same list when E has no other conversation to open", async ({
+  page,
+}, testInfo) => {
+  const { conversations, emailAccountId } = await openMail(page);
+  const reader = page.getByTestId("thread-reader");
+  if (await page.getByText("Nothing selected", { exact: true }).isVisible()) {
+    await toggleMailLayout(page);
+  }
+
+  const search = page.getByPlaceholder("Search mail");
+  await search.fill("Archive Action");
+  await search.press("Enter");
+  const result = conversations.getByRole("option");
+  await expect(result).toHaveCount(1);
+  await expect(result).toContainText("Archive Action Message");
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("q"))
+    .toBe("Archive Action");
+  const listUrl = page.url();
+
+  await result.click();
+  await expect(
+    reader.getByRole("heading", { name: "Archive Action Message" }),
+  ).toBeVisible();
+  await page.keyboard.press("e");
+  try {
+    await expect(page).toHaveURL(listUrl);
+    await expect(reader).toBeHidden();
+    await expectEngineMutation(page, emailAccountId, "archive", ARCHIVE_THREAD);
+
+    // Search still matches the conversation after it leaves the inbox.
+    await result.click();
+    await expect(
+      reader.getByRole("button", { name: /^Move to inbox/i }),
+    ).toBeVisible();
+    const threadUrl = page.url();
+    await page.keyboard.press("Shift+Slash");
+    const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await expect(help).toBeVisible();
+    await page.keyboard.press("e");
+    await expect(page).toHaveURL(threadUrl);
+    await page.keyboard.press("Escape");
+    await expect(help).toBeHidden();
+    await expect(reader).toBeVisible();
+
+    await page.keyboard.press("e");
+    await expect(page).toHaveURL(listUrl);
+    await expect(reader).toBeHidden();
+    await expect(result).toBeVisible();
+    await capturePlaywrightCheckpoint(page, testInfo, "last-conversation-list");
+  } finally {
+    await undoLastTriage(page);
+    await expectEngineMutation(
+      page,
+      emailAccountId,
+      "unarchive",
+      ARCHIVE_THREAD,
+    );
+  }
 });
 
 test("shows a queue_full toast when a second archive cannot be admitted", async ({
@@ -195,9 +257,7 @@ test("advances the split reader after archiving an open conversation", async ({
   if (settings.layout === "SPLIT") {
     await expect(emptyReader).toBeVisible();
   } else {
-    await page
-      .getByRole("button", { name: "Switch list or split view" })
-      .click();
+    await toggleMailLayout(page);
     await expect(emptyReader).toBeVisible();
   }
   const conversation = conversationWithSubject(
@@ -233,6 +293,14 @@ test("advances the split reader after archiving an open conversation", async ({
       ).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog")).toBeHidden();
+      await emailBody.click();
+      await emailBody.press("Shift+Slash");
+      const shortcutsDialog = page.getByRole("dialog", {
+        name: "Keyboard shortcuts",
+      });
+      await expect(shortcutsDialog).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(shortcutsDialog).toBeHidden();
       await emailBody.click();
       await emailBody.press("e");
     } else {
@@ -344,7 +412,7 @@ test("selects and clears all conversations from the split tabs row", async ({
 
   await options.first().hover();
   await options.first().getByRole("checkbox").click();
-  await expect(selectAll).toHaveAttribute("aria-checked", "mixed");
+  await expect(selectAll).toHaveAttribute("aria-checked", "false");
 
   await selectAll.click();
 
@@ -360,7 +428,7 @@ test("selects and clears all conversations from the split tabs row", async ({
   await expect(
     page.getByText(`${conversationCount - 1} selected`, { exact: true }),
   ).toBeVisible();
-  await expect(selectAll).toHaveAttribute("aria-checked", "mixed");
+  await expect(selectAll).toHaveAttribute("aria-checked", "false");
 
   await selectAll.click();
   await expect(selectAll).toBeChecked();

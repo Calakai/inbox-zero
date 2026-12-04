@@ -78,8 +78,9 @@ test("archives from the keyboard with immediate feedback and supports undo", asy
         const sample = () => {
           const ghost = document.querySelector("[data-archive-exit]");
           const nextRow = document.querySelector(nextSelector)!;
+          const elapsedMs = performance.now() - startedAt;
           samples.push({
-            ms: performance.now() - startedAt,
+            ms: elapsedMs,
             inList: Boolean(document.querySelector(rowSelector)),
             nextTop: nextRow.getBoundingClientRect().top,
             nextFocused: nextRow.getAttribute("tabindex") === "0",
@@ -87,8 +88,7 @@ test("archives from the keyboard with immediate feedback and supports undo", asy
               ? getComputedStyle(ghost.firstElementChild ?? ghost).opacity
               : null,
           });
-          if (performance.now() - startedAt < 600)
-            requestAnimationFrame(sample);
+          if (elapsedMs <= 600) requestAnimationFrame(sample);
         };
         requestAnimationFrame(sample);
         Object.assign(window, {
@@ -175,23 +175,46 @@ test("archives from the keyboard with immediate feedback and supports undo", asy
   await page.keyboard.press("e");
   await expect(row).toHaveCount(0);
   await expect(page.locator("[data-archive-exit]")).toHaveCount(0);
+  // The first archive's toast can still be animating out after its undo.
   await expect(
-    page.getByText("Archived", { exact: true }).last(),
+    page
+      .locator('[data-sonner-toast][data-removed="false"]')
+      .filter({ has: page.getByText("Archived", { exact: true }) }),
   ).toBeVisible();
   await page.keyboard.press("z");
   await expect(row).toBeVisible();
 
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  const count = await conversations.getByRole("option").count();
-  await conversations.getByRole("option").nth(0).getByRole("checkbox").click();
-  await conversations.getByRole("option").nth(1).getByRole("checkbox").click();
+  const batch = ["Playwright Test Message", "Read Command Message"].map(
+    (subject) => conversationWithSubject(page, conversations, subject),
+  );
+  for (const conversation of batch)
+    await conversation.getByRole("checkbox").click();
+
+  // Mail sync can add rows during the operation, so track existing conversations.
+  const inboxRows = conversations.locator("[data-mail-thread-key]");
+  const readKeys = (rows = inboxRows) =>
+    rows.evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute("data-mail-thread-key")),
+    );
+  const unselectedKeys = await readKeys(
+    inboxRows.filter({ has: page.getByRole("option", { selected: false }) }),
+  );
+  expect(unselectedKeys.length).toBeGreaterThan(0);
+
   await page.getByRole("button", { name: "Archive", exact: true }).click();
   await expect(page.locator("[data-archive-exit]")).toHaveCount(0);
-  await expect(conversations.getByRole("option")).toHaveCount(count - 2);
+  for (const conversation of batch) await expect(conversation).toHaveCount(0);
+  await expect
+    .poll(() => readKeys())
+    .toEqual(expect.arrayContaining(unselectedKeys));
   await expect(
     page.getByText("Archived 2 conversations", { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: /^Undo/ }).last().click();
-  await expect(conversations.getByRole("option")).toHaveCount(count);
+  for (const conversation of batch) await expect(conversation).toBeVisible();
+  await expect
+    .poll(() => readKeys())
+    .toEqual(expect.arrayContaining(unselectedKeys));
   await capturePlaywrightCheckpoint(page, testInfo, "batch-archive-undone");
 });

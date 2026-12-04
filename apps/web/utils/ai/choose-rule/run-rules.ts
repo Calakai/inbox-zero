@@ -1,5 +1,6 @@
 import { requiresApproval } from "@/utils/ai/choose-rule/approval-required";
 import { after } from "next/server";
+import { canActionBeDelayed } from "@/utils/delayed-actions";
 import type { ParsedMessage, RuleWithActions } from "@/utils/types";
 import {
   ActionType,
@@ -286,11 +287,18 @@ function prepareRulesWithMetaRule(rules: RuleWithActions[]): {
   if (conversationRules.some((r) => r.enabled)) {
     const template = conversationRules[0];
 
+    // Each status rule's own sender patterns are checked once its status is
+    // known, so the meta rule must not inherit them from the template.
     const metaRule = {
       ...template,
       id: CONVERSATION_TRACKING_META_RULE_ID,
       name: "Conversations",
       instructions: CONVERSATION_TRACKING_INSTRUCTIONS,
+      groupId: null,
+      from: null,
+      to: null,
+      subject: null,
+      body: null,
       enabled: true,
       runOnThreads: true,
       systemType: null,
@@ -446,9 +454,12 @@ async function executeMatchedRule(
 
   // A delay must not turn into a way around approval: held actions are stored with
   // the immediate ones, where executeAct leaves them waiting.
+  // The scheduler skips non-delayable types, so a delay stored on one (e.g.
+  // from older rule data) would silently drop the action. Run it now instead.
   const { immediateActions, delayedActions } = groupBy(actionItems, (item) =>
     item.delayInMinutes != null &&
     item.delayInMinutes > 0 &&
+    canActionBeDelayed(item.type) &&
     !requiresApproval(item.type)
       ? "delayedActions"
       : "immediateActions",

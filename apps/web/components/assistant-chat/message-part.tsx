@@ -7,9 +7,11 @@ import {
   AddToKnowledgeBase,
   CreatedRuleToolCard,
   PendingDeleteRuleToolCard,
+  PendingDeleteSplitCard,
   PendingSaveMemoryToolCard,
   PendingCreateRuleToolCard,
   PendingUpdateRuleToolCard,
+  PendingTrashThreadsCard,
   ForwardEmailResult,
   ManageInboxResult,
   ManageSenderCategoryResult,
@@ -26,6 +28,11 @@ import {
 } from "@/components/assistant-chat/tools";
 import type { ChatMessage } from "@/components/assistant-chat/types";
 import type { ThreadLookup } from "@/components/assistant-chat/tools";
+import { BulkInboxActionCard } from "@/components/assistant-chat/bulk-inbox-action-card";
+import {
+  pendingBulkInboxActionToolOutputSchema,
+  pendingTrashThreadsToolOutputSchema,
+} from "@/utils/actions/assistant-chat.validation";
 import {
   getManageInboxInputForDisplay,
   isStepFailed,
@@ -158,9 +165,24 @@ export function MessagePart({
 
   if (part.type === "tool-searchInbox") {
     if (part.state === "output-available") {
-      return <SearchInboxResult key={part.toolCallId} output={part.output} />;
+      return (
+        <SearchInboxResult key={part.toolCallId} outputs={[part.output]} />
+      );
     }
     return null;
+  }
+
+  if (part.type === "tool-manageSplitInbox") {
+    if (part.state !== "output-available") return null;
+    if (!("pendingDelete" in part.output) || !part.output.pendingDelete)
+      return null;
+    return (
+      <PendingDeleteSplitCard
+        key={part.toolCallId}
+        split={part.output.pendingDelete}
+        disableConfirm={disableConfirm || !isPersistedMessage}
+      />
+    );
   }
 
   if (part.type === "tool-readEmail") {
@@ -194,6 +216,21 @@ export function MessagePart({
       return null;
     }
     if (state === "output-available") {
+      const pendingTrash = pendingTrashThreadsToolOutputSchema.safeParse(
+        part.output,
+      );
+      if (pendingTrash.success) {
+        return (
+          <PendingTrashThreadsCard
+            key={toolCallId}
+            output={pendingTrash.data}
+            chatMessageId={messageId}
+            toolCallId={toolCallId}
+            threadLookup={threadLookup}
+            disableConfirm={disableConfirm || !isPersistedMessage}
+          />
+        );
+      }
       return (
         <ManageInboxResult
           key={toolCallId}
@@ -465,6 +502,23 @@ export function MessagePart({
   if (part.type === "tool-addToKnowledgeBase") {
     if (part.state !== "output-available") return null;
     return <AddToKnowledgeBase key={part.toolCallId} args={part.input} />;
+  }
+
+  if (part.type === "tool-bulkManageInbox") {
+    if (part.state !== "output-available") return null;
+    const parsed = pendingBulkInboxActionToolOutputSchema.safeParse(
+      part.output,
+    );
+    if (!parsed.success) return null;
+    return (
+      <BulkInboxActionCard
+        key={part.toolCallId}
+        output={parsed.data}
+        chatMessageId={messageId}
+        toolCallId={part.toolCallId}
+        disableConfirm={disableConfirm || !isPersistedMessage}
+      />
+    );
   }
 
   if (part.type === "tool-saveMemory") {

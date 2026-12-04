@@ -9,12 +9,18 @@ import { useMailSettings } from "./useMailSettings";
 const settings: MailSettingsResponse = {
   layout: "LIST",
   expandedPreview: false,
+  bundleInbox: false,
+  groupBySender: true,
+  defaultSplitId: null,
+  setup: "DONE",
   splits: [
     {
       id: "split-1",
       name: "Unread",
       order: 0,
       matchAll: true,
+      bundleInInbox: false,
+      hideFromAll: false,
       filters: [{ kind: "UNREAD", value: null }],
     },
   ],

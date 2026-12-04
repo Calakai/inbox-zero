@@ -47,7 +47,7 @@ import {
 } from "@/utils/premium/seats";
 import { applyPendingPremiumGrant } from "@/utils/premium/server";
 import { mobileAuthProviderCompletion } from "@/utils/mobile-auth/provider-completion";
-import { safeExpo } from "@/utils/mobile-auth/expo";
+import { nativeAuthPlugin } from "@/utils/mobile-auth/native-auth-plugin";
 import { clearAccountDisconnectedErrorIfResolved } from "@/utils/error-messages";
 import { getEnabledLoginProviders } from "@/utils/oauth/login-providers";
 import { getAppleClientSecret } from "@/utils/auth/apple-client-secret";
@@ -281,7 +281,7 @@ export const betterAuthConfig = betterAuth({
     }),
     ...(env.SCIM_CREDENTIAL_HASH_SECRET ? [scim(getScimOptions())] : []),
     ...(genericOauthPlugin ? [genericOauthPlugin] : []),
-    ...(mobileAuthOrigins.length > 0 ? [safeExpo()] : []),
+    ...(mobileAuthOrigins.length > 0 ? [nativeAuthPlugin()] : []),
     // OAuth proxy for preview deployments (Google doesn't allow wildcard redirect URIs)
     ...(env.OAUTH_PROXY_URL || env.IS_OAUTH_PROXY_SERVER
       ? [
@@ -900,12 +900,23 @@ export async function handleLinkAccount(
   }
 }
 
+// Server Actions pass `writeCookies: false`. A cookie written during an action
+// makes Next re-render the whole page into the action response, and the client
+// then navigates to apply it. The session cookie cache expires every few
+// minutes, so routine actions such as draft autosave would keep doing that, and
+// a tab left open across a deploy would reload mid-draft. Reading the session
+// straight from the database writes no cookies; route handlers and page loads
+// keep refreshing them.
 export const auth = async (
   requestHeaders?: Headers | Awaited<ReturnType<typeof headers>>,
+  { writeCookies = true }: { writeCookies?: boolean } = {},
 ) => {
   try {
     return await betterAuthConfig.api.getSession({
       headers: requestHeaders ?? (await headers()),
+      query: writeCookies
+        ? undefined
+        : { disableCookieCache: true, disableRefresh: true },
     });
   } catch (error) {
     if (error instanceof APIError && error.statusCode === 401) return null;

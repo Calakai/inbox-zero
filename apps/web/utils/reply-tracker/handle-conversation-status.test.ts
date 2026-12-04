@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { determineConversationStatus } from "@/utils/reply-tracker/handle-conversation-status";
 import { aiDetermineThreadStatus } from "@/utils/ai/reply/determine-thread-status";
 import { getEmailAccount, getMockMessage } from "@/__tests__/helpers";
-import { SystemType } from "@/generated/prisma/enums";
+import { GroupItemType, SystemType } from "@/generated/prisma/enums";
+import prisma from "@/utils/__mocks__/prisma";
 
 vi.mock("@/utils/prisma");
 vi.mock("@/utils/ai/reply/determine-thread-status");
@@ -17,6 +18,7 @@ describe("determineConversationStatus", () => {
     isSentMessage: vi.fn((message: { headers: { from: string } }) =>
       message.headers.from.includes(emailAccount.email),
     ),
+    getSendAsAddresses: vi.fn(),
   };
 
   const inbound = getMockMessage({
@@ -37,6 +39,7 @@ describe("determineConversationStatus", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    provider.getSendAsAddresses.mockResolvedValue([]);
     vi.mocked(aiDetermineThreadStatus).mockResolvedValue({
       status: SystemType.FYI,
       rationale: "Informational",
@@ -93,5 +96,162 @@ describe("determineConversationStatus", () => {
 
     expect(aiDetermineThreadStatus).not.toHaveBeenCalled();
     expect(result.rule).toBeNull();
+  });
+
+  it("treats a trailing message from a send-as alias as the user's", async () => {
+    provider.getSendAsAddresses.mockResolvedValue([
+      { email: emailAccount.email, isDefault: true },
+      { email: "Studio@Example.com", isDefault: false },
+    ]);
+    const aliasReply = getMockMessage({
+      id: "alias-reply-1",
+      from: "Studio <studio@example.com>",
+      to: "sender@example.com",
+      subject: "Re: Test",
+    });
+    provider.getThreadMessages.mockResolvedValue([inbound, aliasReply]);
+
+    await run();
+
+    const args = vi.mocked(aiDetermineThreadStatus).mock.calls[0][0];
+    expect(args.userSentLastEmail).toBe(true);
+  });
+
+  it("still determines status when send-as addresses can't be loaded", async () => {
+    provider.getSendAsAddresses.mockRejectedValue(new Error("Forbidden"));
+    const aliasReply = getMockMessage({
+      id: "alias-reply-1",
+      from: "studio@example.com",
+      to: "sender@example.com",
+      subject: "Re: Test",
+    });
+    provider.getThreadMessages.mockResolvedValue([inbound, aliasReply]);
+
+    const result = await run();
+
+    const args = vi.mocked(aiDetermineThreadStatus).mock.calls[0][0];
+    expect(args.userSentLastEmail).toBe(false);
+    expect(result.rule?.id).toBe("rule-fyi");
+  });
+
+  it("skips a status whose rule excludes the sender", async () => {
+    provider.getThreadMessages.mockResolvedValue([inbound]);
+    vi.mocked(aiDetermineThreadStatus).mockResolvedValue({
+      status: SystemType.TO_REPLY,
+      rationale: "Asks a question",
+    });
+    prisma.groupItem.findMany.mockResolvedValue([
+      {
+        type: GroupItemType.FROM,
+        value: "@example.com",
+        exclude: true,
+      },
+    ] as any);
+
+    const result = await determineConversationStatus({
+      conversationRules: [
+        {
+          id: "rule-to-reply",
+          systemType: SystemType.TO_REPLY,
+          enabled: true,
+          groupId: "group-to-reply",
+        },
+      ] as any,
+      message: inbound as any,
+      emailAccount,
+      provider: provider as any,
+      modelType: "default",
+    });
+
+    expect(prisma.groupItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { groupId: "group-to-reply" } }),
+    );
+    expect(result.rule).toBeNull();
+  });
+
+  it("keeps a status whose rule excludes other senders", async () => {
+    provider.getThreadMessages.mockResolvedValue([inbound]);
+    vi.mocked(aiDetermineThreadStatus).mockResolvedValue({
+      status: SystemType.TO_REPLY,
+      rationale: "Asks a question",
+    });
+    prisma.groupItem.findMany.mockResolvedValue([
+      {
+        type: GroupItemType.FROM,
+        value: "other@example.org",
+        exclude: true,
+      },
+    ] as any);
+
+    const result = await determineConversationStatus({
+      conversationRules: [
+        {
+          id: "rule-to-reply",
+          systemType: SystemType.TO_REPLY,
+          enabled: true,
+          groupId: "group-to-reply",
+        },
+      ] as any,
+      message: inbound as any,
+      emailAccount,
+      provider: provider as any,
+      modelType: "default",
+    });
+
+    expect(result.rule?.id).toBe("rule-to-reply");
+  });
+
+  it("skips a status whose rule has a static condition the message fails", async () => {
+    provider.getThreadMessages.mockResolvedValue([inbound]);
+    vi.mocked(aiDetermineThreadStatus).mockResolvedValue({
+      status: SystemType.TO_REPLY,
+      rationale: "Asks a question",
+    });
+
+    const result = await determineConversationStatus({
+      conversationRules: [
+        {
+          id: "rule-to-reply",
+          systemType: SystemType.TO_REPLY,
+          enabled: true,
+          instructions: "Emails I need to respond to",
+          from: "@other.example",
+          conditionalOperator: "AND",
+        },
+      ] as any,
+      message: inbound as any,
+      emailAccount,
+      provider: provider as any,
+      modelType: "default",
+    });
+
+    expect(result.rule).toBeNull();
+  });
+
+  it("keeps a status whose rule has a static condition the message meets", async () => {
+    provider.getThreadMessages.mockResolvedValue([inbound]);
+    vi.mocked(aiDetermineThreadStatus).mockResolvedValue({
+      status: SystemType.TO_REPLY,
+      rationale: "Asks a question",
+    });
+
+    const result = await determineConversationStatus({
+      conversationRules: [
+        {
+          id: "rule-to-reply",
+          systemType: SystemType.TO_REPLY,
+          enabled: true,
+          instructions: "Emails I need to respond to",
+          from: "@example.com",
+          conditionalOperator: "AND",
+        },
+      ] as any,
+      message: inbound as any,
+      emailAccount,
+      provider: provider as any,
+      modelType: "default",
+    });
+
+    expect(result.rule?.id).toBe("rule-to-reply");
   });
 });
