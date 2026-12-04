@@ -897,6 +897,8 @@ describe("aiProcessAssistantChat", () => {
     expect(cacheControls).toEqual([
       { type: "ephemeral" },
       { type: "ephemeral" },
+      // The current time, then the user's rules, which the fork always loads.
+      undefined,
       undefined,
       undefined,
       { type: "ephemeral" },
@@ -981,8 +983,8 @@ describe("aiProcessAssistantChat", () => {
         );
         expect(timeMessage?.role).toBe("user");
         expect(timeMessage?.content).toContain("User timezone:");
-        // Before the memories and the latest user message.
-        expect(messages.indexOf(timeMessage!)).toBe(messages.length - 3);
+        // Before the memories, the fork's rules and the latest user message.
+        expect(messages.indexOf(timeMessage!)).toBe(messages.length - 4);
       }
     } finally {
       vi.useRealTimers();

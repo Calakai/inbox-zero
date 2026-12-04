@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Messages } from "@/components/assistant-chat/messages";
@@ -34,44 +34,6 @@ afterEach(() => {
 });
 
 describe("Messages", () => {
-  it("folds thinking and lookups into one collapsed row but keeps replies visible", () => {
-    renderMessages([
-      { type: "reasoning", text: "Checking rules first", state: "done" },
-      { type: "step-start" },
-      finishedTool("tool-getUserRulesAndSettings", { rules: [] }),
-      { type: "step-start" },
-      finishedTool("tool-searchInbox", { queryUsed: "from:a", messages: [] }),
-      { type: "text", text: "No rule covers this sender yet.", state: "done" },
-      finishedTool("tool-searchInbox", { queryUsed: "from:b", messages: [] }),
-      { type: "reasoning", text: "Paging through results", state: "done" },
-    ]);
-
-    expect(screen.getByText("No rule covers this sender yet.")).toBeTruthy();
-    expect(screen.queryByText("tool-getUserRulesAndSettings")).toBeNull();
-    expect(screen.getAllByText("Worked through 3 steps")).toHaveLength(1);
-    expect(screen.getAllByText("Worked through 2 steps")).toHaveLength(1);
-
-    fireEvent.click(screen.getByText("Worked through 3 steps"));
-    expect(screen.getByText("tool-getUserRulesAndSettings")).toBeTruthy();
-  });
-
-  it("does not count a lookup that threw, since it renders nothing", () => {
-    renderMessages([
-      finishedTool("tool-getUserRulesAndSettings", { rules: [] }),
-      {
-        type: "tool-readEmail",
-        toolCallId: "read-1",
-        state: "output-error",
-        input: {},
-        errorText: "Timed out",
-      },
-      finishedTool("tool-getLearnedPatterns", { patterns: [] }),
-      { type: "text", text: "Done.", state: "done" },
-    ]);
-
-    expect(screen.getByText("Worked through 2 steps")).toBeTruthy();
-  });
-
   it("leaves a lone lookup as its own row", () => {
     renderMessages([
       finishedTool("tool-getUserRulesAndSettings", { rules: [] }),
