@@ -311,9 +311,11 @@ function getSettled(output: unknown) {
 
 function needsAction(output: unknown) {
   if (!isRecord(output)) return false;
-  // A split delete is never saved as answered, so after a reload only its card
-  // knows. The rail claims nothing either way.
-  if (isRecord(output.pendingDelete)) return false;
+  // A split delete is never saved as answered: the rail settles it from the
+  // account's splits after a reload.
+  if (isRecord(output.pendingDelete)) {
+    return output.confirmationState !== "confirmed";
+  }
   if (output.requiresConfirmation !== true) return false;
   const state = output.confirmationState ?? "pending";
   return state === "pending" || state === "processing";

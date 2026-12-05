@@ -17,10 +17,13 @@ import {
 } from "@/components/ai-elements/reasoning";
 import {
   getFoldedSteps,
+  getStepDescriptor,
   WAITING_META,
   type RailStep,
   type StepStatus,
+  type ToolLikePart,
 } from "@/components/assistant-chat/step-model";
+import { useMailSettings } from "@/hooks/useMailSettings";
 import { cn } from "@/utils/index";
 
 type KnobStatus = StepStatus | "waiting";
@@ -61,14 +64,17 @@ export function StepRail({
             onToggle={() => setExpanded((value) => !value)}
           />
         )}
-        {shown.map((step, index) => (
-          <StepRow
-            key={step.key}
-            step={step}
-            isLast={index === shown.length - 1}
-            detail={renderDetail?.(step)}
-          />
-        ))}
+        {shown.map((step, index) => {
+          const Row = getPendingSplitId(step) ? SplitDeleteStepRow : StepRow;
+          return (
+            <Row
+              key={step.key}
+              step={step}
+              isLast={index === shown.length - 1}
+              detail={renderDetail?.(step)}
+            />
+          );
+        })}
       </ol>
     </StepRailContext.Provider>
   );
@@ -105,6 +111,27 @@ function StepRow({
       </div>
     </li>
   );
+}
+
+// Read from the account's splits, as the card is, so a delete answered before a
+// reload stops waiting.
+function SplitDeleteStepRow(props: Parameters<typeof StepRow>[0]) {
+  const { data: settings } = useMailSettings();
+  const { step } = props;
+  const splitId = getPendingSplitId(step);
+  const deleted =
+    !!settings && !settings.splits.some(({ id }) => id === splitId);
+  if (!deleted) return <StepRow {...props} />;
+
+  const part = step.part as unknown as ToolLikePart;
+  const descriptor = getStepDescriptor({
+    ...part,
+    output: {
+      ...(part.output as object),
+      settled: { confirmationState: "confirmed" },
+    },
+  });
+  return <StepRow {...props} step={{ ...step, ...descriptor }} />;
 }
 
 function FoldRow({
@@ -260,6 +287,14 @@ function Chevron({ open }: { open: boolean }) {
       )}
     />
   );
+}
+
+function getPendingSplitId(step: RailStep) {
+  const part = step.part as { output?: unknown } | undefined;
+  const output = part?.output as
+    | { pendingDelete?: { id?: string } }
+    | undefined;
+  return output?.pendingDelete?.id;
 }
 
 // A step waiting on its card has not finished, so it never wears the check.
