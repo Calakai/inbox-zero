@@ -389,18 +389,28 @@ function getToolLabels(part: ToolLikePart): ToolLabels {
     case "runRulesOnEmail":
       return getRunRulesLabels(input, output);
     case "createRule":
-      return plain(CREATE, quoted("rule", getField(input, "name")));
+      return confirmable(
+        CREATE,
+        quoted("rule", getField(input, "name")),
+        output,
+      );
     case "updateRule":
-      return plain(UPDATE, quoted("rule", getField(input, "ruleName")));
+      return confirmable(
+        UPDATE,
+        quoted("rule", getField(input, "ruleName")),
+        output,
+      );
     case "updateRuleConditions":
-      return plain(
+      return confirmable(
         UPDATE,
         `conditions of ${quoted("rule", getField(input, "ruleName"))}`,
+        output,
       );
     case "updateRuleActions":
-      return plain(
+      return confirmable(
         UPDATE,
         `actions of ${quoted("rule", getField(input, "ruleName"))}`,
+        output,
       );
     case "deleteRule":
       return getDeleteRuleLabels(
@@ -419,7 +429,7 @@ function getToolLabels(part: ToolLikePart): ToolLabels {
     case "addToKnowledgeBase":
       return plain(["Adding", "Added", "add"], "to knowledge base");
     case "saveMemory":
-      return plain(["Saving", "Saved", "save"], "memory");
+      return confirmable(["Saving", "Saved", "save"], "memory", output);
     case "searchMemories": {
       const memories = getField<unknown[]>(output, "memories");
       return plain(
@@ -489,6 +499,21 @@ function plain(
     failed: `Couldn't ${bare} ${object}`,
     meta,
   };
+}
+
+// A change still waiting on its card has not happened, so it isn't "Created".
+function confirmable(
+  words: Words,
+  object: string,
+  output: unknown,
+): ToolLabels {
+  const labels = plain(words, object);
+  const waiting =
+    getField<boolean>(output, "requiresConfirmation") === true &&
+    getField(output, "confirmationState") !== "confirmed";
+  return waiting
+    ? { ...labels, done: `Asked to ${words[2]} ${object}` }
+    : labels;
 }
 
 function getSearchInboxLabels(input: unknown, output: unknown): ToolLabels {

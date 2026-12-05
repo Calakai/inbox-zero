@@ -44,4 +44,26 @@ describe("a step whose card was just answered", () => {
     expect(step.label).toBe('Deleted split "Samples"');
     expect(step.meta).toBeUndefined();
   });
+
+  it("does not call a change made while it still waits", () => {
+    const memory = {
+      type: "tool-saveMemory",
+      state: "output-available",
+      input: {},
+      output: { success: true, requiresConfirmation: true },
+    };
+
+    expect(getStepDescriptor(memory as never).label).toBe(
+      "Asked to save memory",
+    );
+    expect(
+      getStepDescriptor({
+        ...memory,
+        output: {
+          ...memory.output,
+          settled: { confirmationState: "confirmed" },
+        },
+      } as never).label,
+    ).toBe("Saved memory");
+  });
 });
