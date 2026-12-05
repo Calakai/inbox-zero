@@ -7,6 +7,9 @@ import {
 import { getUserVisibleToolFailureMessage } from "@/utils/ai/assistant/chat-response-guard";
 import { pluralize } from "@/utils/string";
 
+// The rail draws a step with this meta as waiting, not done.
+export const WAITING_META = "waiting for you";
+
 export type StepStatus = "running" | "done" | "failed";
 
 export type RailStep = {
@@ -165,7 +168,7 @@ export function getStepDescriptor(part: ToolLikePart): {
   return {
     status: "done",
     label: labels.done,
-    meta: pending ? "waiting for you" : labels.meta,
+    meta: pending ? WAITING_META : labels.meta,
     // A card answered just now stays unfolded: folding it away would remount it
     // from the saved output and lose what it shows.
     // An unanswered split delete stays unfolded too, so its button stays in view.

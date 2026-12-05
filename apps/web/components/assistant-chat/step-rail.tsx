@@ -2,7 +2,13 @@
 
 import { createContext, useContext, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { CheckIcon, ChevronRightIcon, Loader2Icon, XIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  Loader2Icon,
+  XIcon,
+} from "lucide-react";
 import {
   Reasoning,
   ReasoningContent,
@@ -11,10 +17,13 @@ import {
 } from "@/components/ai-elements/reasoning";
 import {
   getFoldedSteps,
+  WAITING_META,
   type RailStep,
   type StepStatus,
 } from "@/components/assistant-chat/step-model";
 import { cn } from "@/utils/index";
+
+type KnobStatus = StepStatus | "waiting";
 
 const StepRailContext = createContext(false);
 
@@ -76,11 +85,11 @@ function StepRow({
 }) {
   return (
     <li
-      data-status={step.status}
+      data-status={getKnobStatus(step)}
       className="relative flex gap-[var(--rail-gap)] pb-[var(--rail-gap)] last:pb-0 duration-150 ease-out animate-in fade-in-0 slide-in-from-bottom-1 motion-reduce:animate-none"
     >
       <KnobColumn isLast={isLast}>
-        <StepKnob status={step.status} />
+        <StepKnob status={getKnobStatus(step)} />
       </KnobColumn>
       <div className="min-w-0 flex-1">
         {step.kind === "reasoning" ? (
@@ -148,7 +157,7 @@ function KnobColumn({
   );
 }
 
-function StepKnob({ status }: { status: StepStatus }) {
+function StepKnob({ status }: { status: KnobStatus }) {
   const icon = "size-[calc(var(--rail-knob)*0.6)]";
   return (
     <span
@@ -156,6 +165,8 @@ function StepKnob({ status }: { status: StepStatus }) {
         "relative z-10 grid size-[var(--rail-knob)] shrink-0 place-items-center rounded-full transition-colors duration-150 motion-reduce:transition-none",
         status === "running" && "border-2 border-border bg-background",
         status === "done" && "bg-primary text-primary-foreground",
+        status === "waiting" &&
+          "border-2 border-muted-foreground bg-background text-muted-foreground",
         status === "failed" &&
           "border-2 border-dashed border-red-600 bg-background text-red-600 dark:border-red-400 dark:text-red-400",
       )}
@@ -173,6 +184,9 @@ function StepKnob({ status }: { status: StepStatus }) {
         )}
         {status === "done" && (
           <CheckIcon aria-hidden strokeWidth={3} className={icon} />
+        )}
+        {status === "waiting" && (
+          <ClockIcon aria-hidden strokeWidth={3} className={icon} />
         )}
         {status === "failed" && (
           <XIcon aria-hidden strokeWidth={3} className={icon} />
@@ -193,7 +207,7 @@ function StepLabel({ step }: { step: RailStep }) {
         step.status === "done" && "text-muted-foreground",
       )}
     >
-      <span className="sr-only">{statusWord(step.status)}: </span>
+      <span className="sr-only">{statusWord(getKnobStatus(step))}: </span>
       {step.label}
       {step.meta && (
         <span
@@ -248,7 +262,13 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-function statusWord(status: StepStatus) {
+// A step waiting on its card has not finished, so it never wears the check.
+function getKnobStatus(step: RailStep): KnobStatus {
+  return step.meta === WAITING_META ? "waiting" : step.status;
+}
+
+function statusWord(status: KnobStatus) {
+  if (status === "waiting") return "Waiting";
   if (status === "running") return "Running";
   if (status === "failed") return "Failed";
   return "Done";
