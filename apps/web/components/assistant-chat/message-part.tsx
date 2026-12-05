@@ -181,6 +181,7 @@ export function MessagePart({
       <PendingDeleteSplitCard
         key={part.toolCallId}
         split={part.output.pendingDelete}
+        toolCallId={part.toolCallId}
         disableConfirm={disableConfirm || !isPersistedMessage}
       />
     );
@@ -442,6 +443,7 @@ export function MessagePart({
         return (
           <ErrorToolCard
             key={toolCallId}
+            toolCallId={toolCallId}
             error="Missing delete rule confirmation details"
           />
         );
@@ -460,6 +462,7 @@ export function MessagePart({
     return (
       <UpdatedRuleState
         key={toolCallId}
+        toolCallId={toolCallId}
         args={legacyPart.input}
         output={output}
       />

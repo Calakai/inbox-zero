@@ -1962,12 +1962,15 @@ export function PendingDeleteRuleToolCard({
   args,
   output,
   disableConfirm,
+  toolCallId,
 }: {
   args: DeleteRuleTool["input"];
   output: DeleteRuleOutput;
   disableConfirm: boolean;
+  toolCallId: string;
 }) {
   const { t } = useLingui();
+  const settleStep = useSettleStep(toolCallId);
   const { emailAccountId } = useAccount();
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleted, setDeleted] = useState(
@@ -1991,6 +1994,7 @@ export function PendingDeleteRuleToolCard({
       }
 
       setDeleted(true);
+      settleStep({ confirmationState: "confirmed" });
       toastSuccess({ description: t`The rule has been deleted.` });
     } catch {
       toastError({ description: t`Failed to delete rule.` });
@@ -2875,11 +2879,14 @@ function FieldLabel({
 export function PendingDeleteSplitCard({
   split,
   disableConfirm,
+  toolCallId,
 }: {
   split: { id: string; name: string };
   disableConfirm: boolean;
+  toolCallId: string;
 }) {
   const { t } = useLingui();
+  const settleStep = useSettleStep(toolCallId);
   const { emailAccountId } = useAccount();
   const { data: settings, mutate } = useMailSettings();
   const [activeSplitId, setActiveSplitId] = useQueryState("split");
@@ -2899,6 +2906,7 @@ export function PendingDeleteSplitCard({
         return;
       }
       if (activeSplitId === split.id) setActiveSplitId(null);
+      settleStep({ confirmationState: "confirmed" });
       await mutate();
       toastSuccess({ description: t`The split has been deleted.` });
     } catch {

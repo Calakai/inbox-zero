@@ -256,7 +256,7 @@ export function BulkInboxActionCard({
   return (
     <Card data-testid="bulk-inbox-action-card" className={CARD_WIDTH}>
       <CardHeader className="space-y-1 border-b px-4 py-3.5">
-        <h3 className="break-words text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
+        <h3 className="text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
           {getTitle({ output, verb: copy.verb })}
         </h3>
         {senders.length > 0 && (

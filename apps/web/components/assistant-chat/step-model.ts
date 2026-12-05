@@ -146,7 +146,11 @@ export function getStepDescriptor(part: ToolLikePart): {
   meta?: string;
   needsAction?: boolean;
 } {
-  const labels = getToolLabels(part);
+  const settled = getSettled(part.output);
+  const output = settled
+    ? { ...(part.output as object), ...settled }
+    : part.output;
+  const labels = getToolLabels({ ...part, output } as ToolLikePart);
 
   if (part.state === "input-streaming" || part.state === "input-available") {
     return { status: "running", label: labels.running };
@@ -157,12 +161,14 @@ export function getStepDescriptor(part: ToolLikePart): {
     return { status: "failed", label: labels.failed, meta: failure.reason };
   }
 
-  const pending = needsAction(part.output);
+  const pending = needsAction(output);
   return {
     status: "done",
     label: labels.done,
     meta: pending ? "waiting for you" : labels.meta,
-    needsAction: pending,
+    // A card answered just now stays unfolded: folding it away would remount it
+    // from the saved output and lose what it shows.
+    needsAction: pending || Boolean(settled),
   };
 }
 
@@ -291,8 +297,16 @@ function getFailure(part: ToolLikePart): { reason?: string } | null {
   };
 }
 
+function getSettled(output: unknown) {
+  if (!isRecord(output) || !isRecord(output.settled)) return null;
+  return output.settled;
+}
+
 function needsAction(output: unknown) {
   if (!isRecord(output)) return false;
+  // A split delete is never saved as answered, so after a reload only its card
+  // knows. The rail claims nothing either way.
+  if (isRecord(output.pendingDelete)) return false;
   if (output.requiresConfirmation !== true) return false;
   const state = output.confirmationState ?? "pending";
   return state === "pending" || state === "processing";
@@ -593,6 +607,7 @@ function getSplitInboxLabels(input: unknown, output: unknown): ToolLabels {
   if (action === "delete") {
     return getDeleteRuleLabels(object, {
       requiresConfirmation: Boolean(getField(output, "pendingDelete")),
+      confirmationState: getField(output, "confirmationState"),
     });
   }
   if (action === "update" || action === "hideFromAll" || action === "showInAll")
@@ -601,7 +616,9 @@ function getSplitInboxLabels(input: unknown, output: unknown): ToolLabels {
 }
 
 function getDeleteRuleLabels(object: string, output: unknown): ToolLabels {
-  const confirming = getField<boolean>(output, "requiresConfirmation") === true;
+  const confirming =
+    getField<boolean>(output, "requiresConfirmation") === true &&
+    getField(output, "confirmationState") !== "confirmed";
   return {
     running: `Preparing to delete ${object}…`,
     done: confirming ? `Prepared to delete ${object}` : `Deleted ${object}`,
