@@ -413,6 +413,7 @@ export function MessagePart({
     return (
       <PendingDeleteRuleToolCard
         key={toolCallId}
+        toolCallId={toolCallId}
         args={part.input}
         output={output}
         disableConfirm={disableConfirm || !isPersistedMessage}
@@ -443,7 +444,6 @@ export function MessagePart({
         return (
           <ErrorToolCard
             key={toolCallId}
-            toolCallId={toolCallId}
             error="Missing delete rule confirmation details"
           />
         );
@@ -452,6 +452,7 @@ export function MessagePart({
       return (
         <PendingDeleteRuleToolCard
           key={toolCallId}
+          toolCallId={toolCallId}
           args={legacyPart.input}
           output={output}
           disableConfirm={disableConfirm || !isPersistedMessage}
@@ -462,7 +463,6 @@ export function MessagePart({
     return (
       <UpdatedRuleState
         key={toolCallId}
-        toolCallId={toolCallId}
         args={legacyPart.input}
         output={output}
       />

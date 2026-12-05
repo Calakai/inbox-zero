@@ -168,7 +168,11 @@ export function getStepDescriptor(part: ToolLikePart): {
     meta: pending ? "waiting for you" : labels.meta,
     // A card answered just now stays unfolded: folding it away would remount it
     // from the saved output and lose what it shows.
-    needsAction: pending || Boolean(settled),
+    // An unanswered split delete stays unfolded too, so its button stays in view.
+    needsAction:
+      pending ||
+      Boolean(settled) ||
+      (isRecord(part.output) && isRecord(part.output.pendingDelete)),
   };
 }
 
