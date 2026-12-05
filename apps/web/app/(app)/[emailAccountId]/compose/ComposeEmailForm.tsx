@@ -15,6 +15,7 @@ import {
   PictureInPicture2Icon,
   TrashIcon,
 } from "lucide-react";
+import { Trans, useLingui } from "@lingui/react/macro";
 import {
   type CSSProperties,
   useCallback,
@@ -75,6 +76,8 @@ import { useComposeSend } from "./useComposeSend";
 import type { ComposeAttachment } from "./compose-attachments";
 import { ComposeAttachmentList } from "./ComposeAttachmentList";
 import { ComposeHeaderFields } from "./ComposeHeaderFields";
+import { ComposeSignaturePicker } from "./ComposeSignaturePicker";
+import { findSignatureId, getDraftSignatureHtml } from "./find-signature-id";
 import {
   createInitialComposeContent,
   findSelectableSendAs,
@@ -174,22 +177,20 @@ function ComposeEmailFormWithEngine(props: ComposeEmailFormProps) {
     selectedFromAccount?.email ||
     (selectedAccountOverride ? undefined : userEmail);
   // A failed lookup still lets the user compose, just without a signature.
-  // Waiting only while there is no error keeps a reconnect refetch from
-  // swapping the open form back to a spinner.
-  const {
-    data: composeSignature,
-    error: signatureError,
-    isLoading: isLoadingSignature,
-  } = useSWR<GetSignatureResponse>(
-    getAccountScopedKey("/api/user/signature", selectedEmailAccountId),
-  );
+  // Compose waits only while there is neither data nor an error: SWR keeps
+  // isLoading set for a request started before the reload snapshot filled the
+  // cache, and a reconnect refetch must not swap the open form to a spinner.
+  // The form reads these only when it mounts, so after switching sender it
+  // must wait for the new account's values rather than show the previous ones.
+  const { data: composeSignature, error: signatureError } =
+    useSWR<GetSignatureResponse>(
+      getAccountScopedKey("/api/user/signature", selectedEmailAccountId),
+      { keepPreviousData: false },
+    );
   // A failed lookup sends from the default address, as before.
-  const {
-    data: sendAs,
-    error: sendAsError,
-    isLoading: isLoadingSendAs,
-  } = useSWR<GetSendAsResponse>(
+  const { data: sendAs, error: sendAsError } = useSWR<GetSendAsResponse>(
     getAccountScopedKey("/api/user/send-as", selectedEmailAccountId),
+    { keepPreviousData: false },
   );
 
   const localDraftIdentity = props.draftSessionId
@@ -232,8 +233,8 @@ function ComposeEmailFormWithEngine(props: ComposeEmailFormProps) {
         (!sendingAddress && isLoading) ||
         localDraft.isLoading ||
         draftAttachments.isLoading ||
-        (isLoadingSignature && !signatureError) ||
-        (isLoadingSendAs && !sendAsError)
+        (!composeSignature && !signatureError) ||
+        (!sendAs && !sendAsError)
       }
     >
       {sendingAddress && (
@@ -251,6 +252,7 @@ function ComposeEmailFormWithEngine(props: ComposeEmailFormProps) {
             sendingAddress={sendingAddress}
             sendAsAddresses={sendAs?.addresses ?? []}
             sentWithFooterHtml={composeSignature?.footerHtml ?? ""}
+            signatures={composeSignature?.signatures ?? []}
             key={composeSessionKey}
             onSelectEmailAccount={setSelectedEmailAccountId}
             selectedEmailAccountId={selectedEmailAccountId}
@@ -275,6 +277,7 @@ function ComposeEmailFormContent({
   sendingAddress,
   sendAsAddresses,
   sentWithFooterHtml,
+  signatures,
   selectedEmailAccountId,
   onSelectEmailAccount,
   refetch,
@@ -303,9 +306,11 @@ function ComposeEmailFormContent({
   sendingAddress: string;
   sendAsAddresses: SendAsAddress[];
   sentWithFooterHtml: string;
+  signatures: GetSignatureResponse["signatures"];
   selectedEmailAccountId: string;
   onSelectEmailAccount: (emailAccountId: string) => void;
 }) {
+  const { t, i18n } = useLingui();
   const isComposeWindow = layout === "window";
   const isInlineReply = Boolean(draftKeyMessageId && replyingToEmail?.threadId);
   const canScheduleDelivery = isInlineReply || isComposeWindow;
@@ -321,7 +326,7 @@ function ComposeEmailFormContent({
   );
   const [submissionError, setSubmissionError] = useState(() => {
     const times = parseDeliveryTimes(sendAt, remindAt);
-    return times.valid ? "" : times.error;
+    return times.valid ? "" : i18n._(times.error);
   });
   const editorInitialized = useRef(false);
   const [editorReady, setEditorReady] = useState(false);
@@ -338,6 +343,9 @@ function ComposeEmailFormContent({
     }),
   );
   const { draft: initialDraft, preservedBlocks } = initialComposer;
+  const [signatureId, setSignatureId] = useState(() =>
+    findSignatureId(signatures, getDraftSignatureHtml(initialDraft)),
+  );
   const pendingRecipientsRef = useRef<Record<ComposeRecipientField, string>>({
     to: "",
     cc: "",
@@ -507,10 +515,12 @@ function ComposeEmailFormContent({
       accountSignatureHtml,
     );
     setValue("from", formatSendAsAddress(address));
-    if (nextSignature !== previousSignature)
+    if (nextSignature !== previousSignature) {
       editorRef.current?.replaceSignature(
         withSentWithFooter(nextSignature, sentWithFooterHtml),
       );
+      setSignatureId(findSignatureId(signatures, nextSignature));
+    }
   };
   const handleSendAtChange = (value: string) => {
     const nextRemindAt = getReminderAfterSendTimeChange(value, remindAt);
@@ -538,7 +548,7 @@ function ComposeEmailFormContent({
   const popOutButton = onPopOut && (
     <Tooltip shortcuts={["popOutDraft"]}>
       <Button
-        aria-label="Pop out draft"
+        aria-label={t`Pop out draft`}
         className="ml-auto size-7 shrink-0 hover:bg-transparent"
         disabled={isSubmitting}
         onClick={handlePopOut}
@@ -617,6 +627,7 @@ function ComposeEmailFormContent({
         sendingAddress={sendingAddress}
         sendAsAddresses={sendAsAddresses}
         selectedSendAs={selectedSendAs}
+        sendAsDisabled={!editorReady}
         onChangeSendAs={changeSendAs}
         recipients={{ to: watch("to"), cc: watch("cc"), bcc: watch("bcc") }}
         onRecipientsChange={(field, recipients) => setValue(field, recipients)}
@@ -631,7 +642,7 @@ function ComposeEmailFormContent({
       />
 
       <EmailEditor
-        placeholder={isInlineReply ? "" : undefined}
+        placeholder={isInlineReply ? "" : t`Write a message…`}
         appearance={isComposeWindow || isInlineReply ? "seamless" : "contained"}
         autofocus={!focusRecipientField}
         onSlashKeyDown={onSlashKeyDown}
@@ -642,7 +653,7 @@ function ComposeEmailFormContent({
         onStateChange={handleEditorStateChange}
         onImageFiles={(files) => {
           addFiles(files, "inline").catch(() =>
-            toastError({ description: "The image could not be read." }),
+            toastError({ description: t`The image could not be read.` }),
           );
         }}
         preservedBlocks={preservedBlocks}
@@ -685,7 +696,7 @@ function ComposeEmailFormContent({
           >
             <Button disabled={isSubmitting} type="submit" variant="gradient">
               {isSubmitting && <ButtonLoader />}
-              Send
+              <Trans>Send</Trans>
             </Button>
           </Tooltip>
           <button
@@ -710,6 +721,22 @@ function ComposeEmailFormContent({
 
         <div className="flex items-center gap-0.5 text-muted-foreground">
           {snippetToolbar}
+          <ComposeSignaturePicker
+            signatures={signatures}
+            selectedId={signatureId}
+            disabled={isSubmitting || !editorReady}
+            onSelect={(signature) => {
+              if (
+                editorRef.current?.replaceSignature(
+                  withSentWithFooter(
+                    signature.signatureHtml,
+                    sentWithFooterHtml,
+                  ),
+                )
+              )
+                setSignatureId(signature.id);
+            }}
+          />
           <VoiceInput
             onInsert={(text) => {
               editorRef.current?.insertText(
@@ -732,7 +759,7 @@ function ComposeEmailFormContent({
           />
           <Tooltip shortcuts={["attachFiles"]}>
             <Button
-              aria-label="Attach files"
+              aria-label={t`Attach files`}
               className="hover:bg-transparent"
               disabled={isSubmitting}
               onClick={() => attachmentInputRef.current?.click()}
@@ -753,7 +780,7 @@ function ComposeEmailFormContent({
             type="file"
           />
           <Button
-            aria-label="Insert inline images"
+            aria-label={t`Insert inline images`}
             className="hover:bg-transparent"
             disabled={isSubmitting}
             onClick={() => inlineImageInputRef.current?.click()}
@@ -766,7 +793,7 @@ function ComposeEmailFormContent({
           {onDiscard && (
             <Tooltip shortcuts={["discardDraft"]}>
               <Button
-                aria-label="Discard draft"
+                aria-label={t`Discard draft`}
                 className="hover:bg-transparent"
                 disabled={isSubmitting || isDiscarding}
                 onClick={handleDiscard}

@@ -7,9 +7,15 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { StepRail } from "@/components/assistant-chat/step-rail";
-import type { RailStep } from "@/components/assistant-chat/step-model";
+import {
+  getStepDescriptor,
+  type RailStep,
+} from "@/components/assistant-chat/step-model";
+import { useMailSettings } from "@/hooks/useMailSettings";
+
+vi.mock("@/hooks/useMailSettings", () => ({ useMailSettings: vi.fn() }));
 
 afterEach(cleanup);
 
@@ -24,6 +30,30 @@ function step(index: number, overrides: Partial<RailStep> = {}): RailStep {
 }
 
 describe("StepRail", () => {
+  it.each([
+    ["still there", [{ id: "s1" }], "Waiting: Prepared to delete split"],
+    ["gone", [], "Done: Deleted split"],
+  ])("reads a split delete from the account when the split is %s", (_, splits, text) => {
+    vi.mocked(useMailSettings).mockReturnValue({ data: { splits } } as never);
+    const part = {
+      type: "tool-manageSplitInbox",
+      toolCallId: "t1",
+      state: "output-available",
+      input: { action: "delete", name: "Samples" },
+      output: { success: true, pendingDelete: { id: "s1", name: "Samples" } },
+    };
+
+    render(
+      <StepRail
+        steps={[
+          step(1, { part: part as never, ...getStepDescriptor(part as never) }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByRole("listitem").textContent).toContain(text);
+  });
+
   it("renders an ordered list of steps, announced politely", () => {
     render(<StepRail steps={[step(1), step(2)]} />);
 

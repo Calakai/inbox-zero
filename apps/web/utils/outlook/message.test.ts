@@ -6,6 +6,7 @@ import { createTestLogger } from "@/__tests__/helpers";
 import {
   buildOutlookSearchFallbackQuery,
   convertMessage,
+  getFolderIds,
   getMessage,
   queryBatchMessages,
   queryMessagesWithAttachments,
@@ -15,7 +16,34 @@ import {
   sanitizeKqlFieldQuery,
   sanitizeKqlTextQuery,
 } from "@/utils/outlook/message";
-import type { OutlookClient } from "@/utils/outlook/client";
+import { OutlookClient } from "@/utils/outlook/client";
+
+it("retries the Archive folder lookup when the initial folder map is incomplete", async () => {
+  const logger = createTestLogger();
+  const client = new OutlookClient("test-access-token", logger);
+  const getArchive = vi
+    .fn()
+    .mockRejectedValueOnce(
+      Object.assign(new Error("Folder unavailable"), { statusCode: 404 }),
+    )
+    .mockResolvedValue({ id: "archive-folder" });
+  vi.spyOn(client.getClient(), "api").mockImplementation(
+    (path) =>
+      ({
+        select: () => ({
+          get:
+            path === "/me/mailFolders/archive"
+              ? getArchive
+              : async () => ({ id: path }),
+        }),
+      }) as never,
+  );
+
+  expect((await getFolderIds(client, logger)).archive).toBeUndefined();
+  expect((await getFolderIds(client, logger)).archive).toBe("archive-folder");
+  expect((await getFolderIds(client, logger)).archive).toBe("archive-folder");
+  expect(getArchive).toHaveBeenCalledTimes(2);
+});
 
 describe("convertMessage", () => {
   it("retains BCC on a detail request that respects Graph field selection", async () => {
@@ -453,6 +481,28 @@ describe("queryBatchMessages", () => {
     );
   });
 
+  it.each([
+    ["Ticket #4521 follow up", '"Ticket #4521 follow up"'],
+    ["C&A invoice", '"C&A invoice"'],
+    ["deposit 50% + fees", '"deposit 50% + fees"'],
+  ])("keeps free-text search %s intact in the Graph URL", async (query, expected) => {
+    const request = createMockMessagesRequest();
+    await queryBatchMessages(
+      createCachedOutlookClient(vi.fn().mockReturnValue(request)),
+      { searchQuery: query },
+      createTestLogger(),
+    );
+    const search = request.search.mock.calls[0]?.[0] as string;
+    const graph = Client.init({ authProvider: (done) => done(null, "unused") });
+    const actual = graph.api("/me/messages").search(search) as unknown as {
+      buildFullUrl(): string;
+    };
+    const url = new URL(actual.buildFullUrl());
+    expect([...url.searchParams.keys()]).toEqual(["$search"]);
+    expect(url.hash).toBe("");
+    expect(url.searchParams.get("$search")).toBe(expected);
+  });
+
   it("sends one correctly quoted and URL-encoded expression through the real Graph SDK", async () => {
     const request = createMockMessagesRequest();
     await queryBatchMessages(
@@ -655,6 +705,26 @@ describe("queryBatchMessages", () => {
     );
   });
 
+  it("stops paging when Graph returns a next link that does not advance", async () => {
+    const pageUrl =
+      "https://graph.microsoft.com/v1.0/me/mailFolders('archive')/messages?%24top=20&%24skip=200";
+    const request = createMockMessagesRequest();
+    request.get.mockResolvedValue({
+      value: [{ id: "msg-1", conversationId: "thread-1" }],
+      "@odata.nextLink": pageUrl,
+    });
+    const api = vi.fn().mockReturnValue(request);
+
+    const result = await queryBatchMessages(
+      createCachedOutlookClient(api),
+      { pageToken: pageUrl },
+      createTestLogger(),
+    );
+
+    expect(result.messages.map((m) => m.id)).toEqual(["msg-1"]);
+    expect(result.nextPageToken).toBeUndefined();
+  });
+
   it("skips a message Graph cannot read instead of failing its whole page", async () => {
     const pageUrl =
       "https://graph.microsoft.com/v1.0/me/mailFolders('folder-1')/messages?$top=3&$skip=620";
@@ -792,7 +862,9 @@ describe("queryBatchMessages", () => {
 
     expect(request.search).not.toHaveBeenCalled();
     expect(request.filter).toHaveBeenCalledWith(
-      "isRead eq false and categories/any(category: category eq 'Newsletter')",
+      encodeURIComponent(
+        "isRead eq false and categories/any(category: category eq 'Newsletter')",
+      ),
     );
     expect(request.orderby).not.toHaveBeenCalled();
   });
@@ -812,7 +884,9 @@ describe("queryBatchMessages", () => {
     );
 
     expect(request.search).not.toHaveBeenCalled();
-    expect(request.filter).toHaveBeenCalledWith("isRead eq false");
+    expect(request.filter).toHaveBeenCalledWith(
+      encodeURIComponent("isRead eq false"),
+    );
     expect(request.orderby).not.toHaveBeenCalled();
   });
 
@@ -844,7 +918,9 @@ describe("queryBatchMessages", () => {
       createTestLogger(),
     );
 
-    expect(request.search).toHaveBeenCalledWith('"newsletter"');
+    expect(request.search).toHaveBeenCalledWith(
+      encodeURIComponent('"newsletter"'),
+    );
     expect(request.filter).not.toHaveBeenCalled();
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0]?.id).toBe("message-unread");
@@ -864,7 +940,9 @@ describe("queryBatchMessages", () => {
       createTestLogger(),
     );
 
-    expect(request.search).toHaveBeenCalledWith('"newsletter"');
+    expect(request.search).toHaveBeenCalledWith(
+      encodeURIComponent('"newsletter"'),
+    );
     expect(request.filter).not.toHaveBeenCalled();
   });
 
@@ -883,7 +961,9 @@ describe("queryBatchMessages", () => {
     );
 
     expect(request.filter).toHaveBeenCalledWith(
-      "from/emailAddress/address eq 'o''connor@example.com'",
+      encodeURIComponent(
+        "from/emailAddress/address eq 'o''connor@example.com'",
+      ),
     );
     expect(request.orderby).not.toHaveBeenCalled();
   });
@@ -925,7 +1005,9 @@ describe("queryBatchMessages", () => {
       expect(api).toHaveBeenCalledWith(pageToken);
       expect(request.search).not.toHaveBeenCalled();
     } else {
-      expect(request.search).toHaveBeenCalledWith('"invoice"');
+      expect(request.search).toHaveBeenCalledWith(
+        encodeURIComponent('"invoice"'),
+      );
     }
     expect(result.messages.map((message) => message.id)).toEqual([
       "matching-message",

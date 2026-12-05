@@ -7,7 +7,11 @@ import { createScopedLogger } from "@/utils/logger";
 import { SystemType, ThreadTrackerType } from "@/generated/prisma/enums";
 import prisma from "@/utils/prisma";
 import { sortByInternalDate } from "@/utils/date";
+import { getSendAsEmails, isSentByUser } from "@/utils/email/send-as";
 import { withPrismaRetry } from "@/utils/prisma-retry";
+import { findExcludingGroupItem } from "@/utils/group/find-matching-group";
+import { evaluateRuleConditions } from "@/utils/ai/choose-rule/match-rules";
+import { getConditionTypes } from "@/utils/condition";
 import {
   buildThreadStatusMessagesForLLM,
   excludeAssistantMessages,
@@ -45,9 +49,10 @@ export async function determineConversationStatus({
   });
 
   // For test messages with fake IDs, skip the API call and use the message itself as the thread
-  const threadMessages = isTest
-    ? [message]
-    : await provider.getThreadMessages(message.threadId);
+  const [threadMessages, sendAsEmails] = await Promise.all([
+    isTest ? [message] : provider.getThreadMessages(message.threadId),
+    getSendAsEmails({ provider, userEmail: emailAccount.email, logger }),
+  ]);
 
   if (!threadMessages?.length) {
     logger.error("No thread messages found");
@@ -72,10 +77,13 @@ export async function determineConversationStatus({
 
   const threadMessagesForLLM = buildThreadStatusMessagesForLLM(sortedMessages);
 
-  // Check if the user sent the last email in the thread
   const lastMessage = sortedMessages.at(-1);
   const userSentLastEmail = lastMessage
-    ? provider.isSentMessage(lastMessage)
+    ? isSentByUser({
+        message: lastMessage,
+        userEmails: [emailAccount.email, ...sendAsEmails],
+        provider,
+      })
     : false;
 
   const { status, rationale } = await aiDetermineThreadStatus({
@@ -107,6 +115,25 @@ export async function determineConversationStatus({
     return {
       rule: null,
       reason: `Conversation status determined as ${status}, but no rule enabled for this status`,
+    };
+  }
+
+  // Status rules are matched together through one meta rule, so each status
+  // rule's own static conditions and sender exclusions are enforced here,
+  // once the status is known.
+  if (
+    failsStaticConditions(rule, message) ||
+    (await isSenderExcludedFromRule(rule, message))
+  ) {
+    logger.info(
+      "Message does not meet the determined status rule's conditions",
+      {
+        status,
+      },
+    );
+    return {
+      rule: null,
+      reason: `Conversation status determined as ${status}, but the message does not meet that rule's conditions`,
     };
   }
 
@@ -174,4 +201,35 @@ export async function updateThreadTrackers({
       },
     });
   }
+}
+
+async function isSenderExcludedFromRule(
+  rule: RuleWithActions,
+  message: ParsedMessage,
+) {
+  if (!rule.groupId) return false;
+
+  const groupItems = await prisma.groupItem.findMany({
+    where: { groupId: rule.groupId },
+    select: {
+      type: true,
+      value: true,
+      exclude: true,
+      source: true,
+      updatedAt: true,
+    },
+  });
+
+  return !!findExcludingGroupItem(message.headers, groupItems);
+}
+
+function failsStaticConditions(rule: RuleWithActions, message: ParsedMessage) {
+  if (!getConditionTypes(rule).STATIC) return false;
+
+  const { matched, potentialAiMatch } = evaluateRuleConditions({
+    rule,
+    message,
+    logger,
+  });
+  return !matched && !potentialAiMatch;
 }

@@ -14,10 +14,23 @@ contextBridge.exposeInMainWorld("inboxZeroDesktop", {
     ipcRenderer.send("desktop:unread-count", count),
   signalReady: () => ipcRenderer.send("desktop:ready"),
   openWindow: (path: string) => ipcRenderer.invoke("desktop:open-window", path),
+  switchInbox: (path: string) =>
+    ipcRenderer.invoke("desktop:switch-inbox", path),
+  signalInboxReady: (accountId: string) =>
+    ipcRenderer.send("desktop:inbox-ready", accountId),
+  onResetCombinedInbox: (listener: (splitId: string | null) => void) => {
+    const handler = (_event: unknown, splitId: string | null) =>
+      listener(splitId);
+    ipcRenderer.on("desktop:reset-combined-inbox", handler);
+    return () => {
+      ipcRenderer.removeListener("desktop:reset-combined-inbox", handler);
+    };
+  },
   startAuth: (provider: string, options?: { callbackPath?: string }) =>
     ipcRenderer.invoke("desktop-auth:start", provider, options),
   readAttachment: (payload: unknown) =>
     ipcRenderer.invoke("desktop:read-attachment", payload),
+  supportsNoMatchingMessage: true,
   mailEngine: (payload: unknown) => ipcRenderer.invoke("mail-engine", payload),
   mailEngineSubscribe: (input: unknown) =>
     ipcRenderer.invoke("mail-engine-subscribe", input),
@@ -51,6 +64,18 @@ contextBridge.exposeInMainWorld("inboxZeroDesktop", {
       subscribed = false;
       ipcRenderer.removeListener("desktop:update-status", handler);
       ipcRenderer.send("desktop:update-status-unsubscribe");
+    };
+  },
+  onMailEngineOpening: (listener: (opening: boolean) => void) => {
+    let subscribed = true;
+    const handler = (_event: unknown, opening: boolean) => listener(opening);
+    ipcRenderer.on("desktop:mail-engine-opening", handler);
+    ipcRenderer.invoke("desktop:mail-engine-opening").then((opening) => {
+      if (subscribed) listener(opening);
+    });
+    return () => {
+      subscribed = false;
+      ipcRenderer.removeListener("desktop:mail-engine-opening", handler);
     };
   },
   installUpdate: () => ipcRenderer.invoke("desktop:install-update"),

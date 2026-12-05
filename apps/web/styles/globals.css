@@ -295,12 +295,13 @@
   }
 }
 
-/* Mac desktop shell: leave the traffic-light row empty. Sizes are set on
-   :root by the Electron shell (and by html[data-mac-desktop] before paint).
-   Do not require the html flag here — hydration can remove it. */
+/* The Electron shell also injects the traffic-light dimensions on :root,
+   so the mail toolbar can use them if hydration removes the HTML flag. */
 html[data-mac-desktop] {
   --desktop-traffic-lights-width: 78px;
   --desktop-traffic-lights-height: 52px;
+  /* The sidebar toggle plus back/forward, lifted beside the lights. */
+  --desktop-titlebar-controls-width: 100px;
 }
 
 html[data-mac-desktop] [data-hide-on-desktop-mac] {
@@ -316,9 +317,85 @@ html[data-mac-desktop] [data-desktop-mac-titlebar-toggle] {
   z-index: 30;
 }
 
+html[data-mac-desktop] [data-desktop-mac-history] {
+  position: fixed;
+  top: 12px;
+  left: calc(var(--desktop-traffic-lights-width) + 2rem);
+  z-index: 30;
+  display: flex;
+}
+
 html[data-mac-desktop] [data-desktop-mac-end] {
   flex: none;
   margin-left: auto;
+}
+
+html:has(.mail-account-tabs) {
+  --mail-account-tabs-height: var(--desktop-traffic-lights-height, 2.25rem);
+}
+
+/* Keep the desktop drag strip above the centered account buttons. */
+html:has(.mail-account-tabs)::after {
+  height: 4px;
+}
+
+.mail-account-tabs {
+  -webkit-app-region: drag;
+  /* The sidebar's fixed title bar controls need to paint above this strip. */
+  z-index: 9;
+  padding-left: calc(0.25rem + var(--desktop-traffic-lights-width, 0px));
+}
+
+html:has(.mail-account-tabs) .mail-window-sidebar {
+  /* The title bar already provides clearance above the sidebar header. */
+  --desktop-traffic-lights-height: 0px;
+  top: var(--mail-account-tabs-height);
+  height: calc(100svh - var(--mail-account-tabs-height));
+}
+
+html:has(.mail-account-tabs) [data-desktop-mac-titlebar-toggle],
+html:has(.mail-account-tabs) [data-desktop-mac-history] {
+  -webkit-app-region: no-drag;
+}
+
+/* Below lg, the mail rail is hidden and the toolbar starts at the window edge. */
+.mail-list-toolbar {
+  padding-left: calc(0.75rem + var(--desktop-traffic-lights-width, 0px));
+}
+
+@screen lg {
+  .mail-account-tabs {
+    /* The sidebar's fixed controls share the title bar with the account tabs. */
+    /* Older Mac shells only pin the toggle and supply the traffic-light inset. */
+    padding-left: calc(
+      0.25rem +
+      var(--desktop-traffic-lights-width, 0px) +
+      var(
+        --desktop-titlebar-controls-width,
+        min(2rem, var(--desktop-traffic-lights-width, 0px))
+      )
+    );
+  }
+
+  .mail-list-toolbar {
+    padding-left: 0.75rem;
+  }
+
+  .mail-list-toolbar.sidebar-collapsed {
+    /* Older Electron shells only supply the traffic-light width. Allow room
+       for their sidebar toggle as well. */
+    padding-left: max(
+      0.75rem,
+      0.75rem +
+      var(--desktop-traffic-lights-width, 0px) +
+      var(--desktop-titlebar-controls-width, 2rem) -
+      var(--sidebar-width-icon)
+    );
+  }
+}
+
+html:has(.mail-account-tabs) .mail-list-toolbar {
+  padding-left: 0.75rem;
 }
 
 /* While a panel edge is being dragged, keep the resize cursor under the pointer

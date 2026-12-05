@@ -24,18 +24,25 @@ describe("executeSnoozedThread", () => {
     prisma.snoozedThread.updateMany.mockResolvedValue({ count: 1 });
   });
 
-  it("restores the thread and completes the snooze", async () => {
+  it.each([
+    null,
+    "archive-id",
+  ])("restores the thread and completes the snooze with recorded archive folder %s", async (archiveFolderId) => {
     const provider = createMockEmailProvider();
 
     const result = await executeSnoozedThread(
-      snoozedThread,
+      { id: "snooze", threadId: "thread", archiveFolderId } as never,
       provider,
       logger,
       leaseStartedAt,
     );
 
     expect(result.success).toBe(true);
-    expect(provider.unarchiveThread).toHaveBeenCalledWith("thread");
+    if (archiveFolderId)
+      expect(provider.unarchiveThread).toHaveBeenCalledWith("thread", {
+        archiveFolderId,
+      });
+    else expect(provider.unarchiveThread).toHaveBeenCalledWith("thread");
     expect(prisma.snoozedThread.updateMany).toHaveBeenCalledWith({
       where: {
         id: "snooze",
@@ -63,6 +70,51 @@ describe("executeSnoozedThread", () => {
       "snooze",
       leaseStartedAt,
     );
+  });
+
+  it("cancels the snooze instead of retrying when the thread no longer exists", async () => {
+    const provider = createMockEmailProvider({
+      unarchiveThread: vi
+        .fn()
+        .mockRejectedValue(new Error("Requested entity was not found.")),
+    });
+
+    const result = await executeSnoozedThread(
+      snoozedThread,
+      provider,
+      logger,
+      leaseStartedAt,
+    );
+
+    expect(result.success).toBe(true);
+    expect(releaseSnoozedThreadForRetry).not.toHaveBeenCalled();
+    expect(prisma.snoozedThread.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "snooze",
+        status: SnoozedThreadStatus.EXECUTING,
+        updatedAt: leaseStartedAt,
+      },
+      data: { status: SnoozedThreadStatus.CANCELLED },
+    });
+  });
+
+  it("does not report a deleted-thread cancellation it no longer owns", async () => {
+    prisma.snoozedThread.updateMany.mockResolvedValue({ count: 0 });
+    const provider = createMockEmailProvider({
+      unarchiveThread: vi
+        .fn()
+        .mockRejectedValue(new Error("Requested entity was not found.")),
+    });
+
+    const result = await executeSnoozedThread(
+      snoozedThread,
+      provider,
+      logger,
+      leaseStartedAt,
+    );
+
+    expect(result.success).toBe(false);
+    expect(releaseSnoozedThreadForRetry).not.toHaveBeenCalled();
   });
 
   it("leaves a restored thread claim for stale recovery when finalization fails", async () => {

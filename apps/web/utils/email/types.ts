@@ -2,7 +2,7 @@ import type { MailPredicate } from "@inboxzero/mail-core/queries";
 import type { LocalMailSyncRequest } from "@/utils/actions/local-mail-sync.validation";
 import type { LocalMailSyncResponse } from "@/utils/email/local-mail-sync-types";
 import type { ParsedMessage } from "@/utils/types";
-import type { InboxZeroLabel } from "@/utils/label";
+import type { InboxZeroLabel, LabelColorName } from "@/utils/label";
 import type { ThreadsQuery } from "@/utils/threads/validation";
 import type {
   OutlookFolder,
@@ -112,6 +112,11 @@ export type EmailFolderCount = {
   systemType?: OutlookSystemFolder;
 };
 
+export type SnoozeFolderIds = {
+  archiveFolderId: string;
+  inboxFolderId: string;
+};
+
 export interface EmailFilter {
   action?: {
     addLabelIds?: string[];
@@ -198,11 +203,12 @@ export interface EmailProvider {
     labelId?: string,
   ): Promise<void>;
   blockUnsubscribedEmail(messageId: string): Promise<void>;
+  /** Returns the number of messages actually moved out of the inbox. */
   bulkArchiveFromSenders(
     fromEmails: string[],
     ownerEmail: string,
     emailAccountId: string,
-  ): Promise<void>;
+  ): Promise<number>;
   bulkArchiveSenderOrThrow(
     fromEmail: string,
     ownerEmail: string,
@@ -289,6 +295,7 @@ export interface EmailProvider {
   ): Promise<ReadableStream<Uint8Array>>;
   /** Real contact photos keyed by canonical email address. */
   getContactPhotos(): Promise<Record<string, string>>;
+  getDefaultLabelColor(colorName: LabelColorName): EmailLabelColor;
   getDraft(
     draftId: string,
     options?: { includeAttachments?: boolean },
@@ -316,6 +323,7 @@ export interface EmailProvider {
     cursor?: string;
     folderId?: string;
     limit: number;
+    signal?: AbortSignal;
   }): Promise<MailboxSyncPage>;
   getMessage(
     messageId: string,
@@ -363,9 +371,6 @@ export interface EmailProvider {
   getOriginalMessage(
     originalMessageId: string | undefined,
   ): Promise<ParsedMessage | null>;
-  getPreviousConversationMessages(
-    messageIds: string[],
-  ): Promise<ParsedMessage[]>;
   /**
    * The addresses the user can send from. Empty when the provider doesn't
    * offer a choice, so mail goes out from the account address.
@@ -384,6 +389,7 @@ export interface EmailProvider {
     maxResults?: number;
   }): Promise<EmailThread[]>;
   getSignatures(): Promise<EmailSignature[]>;
+  getSnoozeFolderIds?(): Promise<SnoozeFolderIds | null>;
   // Thread messages are returned in chronological order with drafts excluded unless requested.
   getThread(threadId: string, options?: GetThreadOptions): Promise<EmailThread>;
   // Folders the thread's messages sit in. Gmail has labels, not folders.
@@ -408,6 +414,10 @@ export interface EmailProvider {
     maxResults?: number;
     pageToken?: string;
     messageFormat?: "full" | "metadata";
+    includeBccRecipients?: boolean;
+    // Outlook metadata pages otherwise make an extra Graph request per thread
+    // to fill participantMessages for mail list rows.
+    skipParticipantMessages?: boolean;
   }): Promise<{
     threads: EmailThread[];
     nextPageToken?: string;
@@ -530,7 +540,10 @@ export interface EmailProvider {
     actionSource: "user" | "automation",
   ): Promise<void>;
   unarchiveMessages(messageIds: string[]): Promise<void>;
-  unarchiveThread(threadId: string): Promise<void>;
+  unarchiveThread(
+    threadId: string,
+    options?: { archiveFolderId: string },
+  ): Promise<void>;
   /**
    * Restores a trashed thread, to undo `trashThread`. Gmail puts it back under
    * its pre-trash labels; Outlook has no such record and moves it to the inbox.

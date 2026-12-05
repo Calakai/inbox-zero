@@ -213,6 +213,77 @@ describe("GmailProvider.bulkArchiveThreads", () => {
   });
 });
 
+describe("GmailProvider.bulkArchiveFromSenders", () => {
+  it("archives every inbox message from a sender across pages", async () => {
+    const inbox = Array.from({ length: 4 }, (_, index) => ({
+      id: `message-${index + 1}`,
+      threadId: `thread-${index + 1}`,
+    }));
+    const pageSize = 2;
+    // Like Gmail, the next page token is an offset into the live result set,
+    // so archiving the first page shifts what the second page returns.
+    const list = vi.fn(async ({ pageToken }: { pageToken?: string }) => {
+      const offset = pageToken ? Number(pageToken) : 0;
+      const messages = inbox.slice(offset, offset + pageSize);
+      const next = offset + pageSize;
+      return {
+        data: {
+          messages,
+          nextPageToken: next < inbox.length ? String(next) : undefined,
+        },
+      };
+    });
+    const batchModify = vi.fn(
+      async ({ requestBody }: { requestBody: { ids: string[] } }) => {
+        for (const id of requestBody.ids) {
+          inbox.splice(
+            inbox.findIndex((message) => message.id === id),
+            1,
+          );
+        }
+        return { data: {} };
+      },
+    );
+    const provider = new GmailProvider(
+      createGmailClient({ list, batchModify } as never),
+    );
+
+    await provider.bulkArchiveFromSenders(
+      ["sender@example.com"],
+      "owner@example.com",
+      "account-1",
+    );
+
+    const archivedIds = batchModify.mock.calls.flatMap(
+      ([request]) => request.requestBody.ids,
+    );
+    expect(archivedIds.sort()).toEqual([
+      "message-1",
+      "message-2",
+      "message-3",
+      "message-4",
+    ]);
+    expect(inbox).toEqual([]);
+  });
+
+  it("stops and throws when listing fails and errors should not be skipped", async () => {
+    const list = vi.fn().mockRejectedValue(new Error("Gmail down"));
+    const batchModify = vi.fn();
+    const provider = new GmailProvider(
+      createGmailClient({ list, batchModify } as never),
+    );
+
+    await expect(
+      provider.bulkArchiveSenderOrThrow(
+        "sender@example.com",
+        "owner@example.com",
+        "account-1",
+      ),
+    ).rejects.toThrow("Gmail down");
+    expect(batchModify).not.toHaveBeenCalled();
+  });
+});
+
 describe("GmailProvider snapshot mutations", () => {
   it("adds an archive label in the same Gmail batch modification", async () => {
     const batchModify = vi.fn().mockResolvedValue({ data: {} });
@@ -651,6 +722,45 @@ describe("GmailProvider.getSentMessageIds", () => {
 });
 
 describe("GmailProvider.getThreadsWithQuery", () => {
+  it("includes Bcc-only sent recipients only when requested", async () => {
+    const list = vi
+      .spyOn(gmailThreadModule, "getThreadsWithNextPageToken")
+      .mockResolvedValue({ threads: [{ id: "bcc-thread" }] });
+    vi.spyOn(gmailThreadModule, "getThreadsBatch").mockResolvedValue([
+      {
+        id: "bcc-thread",
+        messages: [
+          {
+            id: "sent-bcc",
+            labelIds: ["SENT"],
+            payload: {
+              headers: [
+                { name: "To", value: "other@elsewhere.example" },
+                { name: "Bcc", value: "Contact <contact@outside.example>" },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+    const oauth = new auth.OAuth2();
+    oauth.setCredentials({ access_token: "access-token" });
+    const provider = new GmailProvider(new gmail_v1.Gmail({ auth: oauth }));
+    const query = { type: "sent", toEmail: "@outside.example" };
+
+    expect((await provider.getThreadsWithQuery({ query })).threads).toEqual([]);
+    const result = await provider.getThreadsWithQuery({
+      query,
+      includeBccRecipients: true,
+    });
+    expect(result.threads.map(({ id }) => id)).toEqual(["bcc-thread"]);
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        q: "{to:outside.example cc:outside.example bcc:outside.example}",
+      }),
+    );
+  });
+
   it("filters domain candidates on the same inbox message and continues paging", async () => {
     const list = vi
       .spyOn(gmailThreadModule, "getThreadsWithNextPageToken")
@@ -712,6 +822,64 @@ describe("GmailProvider.getThreadsWithQuery", () => {
         labelIds: ["INBOX"],
         pageToken: "next",
       }),
+    );
+  });
+
+  it("finds recipient-domain mail in To or Cc and drops look-alike domains", async () => {
+    const list = vi
+      .spyOn(gmailThreadModule, "getThreadsWithNextPageToken")
+      .mockResolvedValueOnce({
+        threads: [{ id: "miss" }, { id: "hit" }, { id: "to" }],
+        nextPageToken: undefined,
+      });
+    const headers = (to: string, cc?: string) => ({
+      headers: [
+        { name: "From", value: "customer@example.com" },
+        { name: "To", value: to },
+        ...(cc ? [{ name: "Cc", value: cc }] : []),
+      ],
+    });
+    vi.spyOn(gmailThreadModule, "getThreadsBatch").mockResolvedValueOnce([
+      {
+        id: "miss",
+        messages: [
+          {
+            id: "miss",
+            labelIds: ["INBOX"],
+            payload: headers("hello@notrakazo.com"),
+          },
+        ],
+      },
+      {
+        id: "hit",
+        messages: [
+          {
+            id: "hit",
+            labelIds: ["INBOX"],
+            payload: headers("me@example.com", "Team <Hello@Rakazo.com>"),
+          },
+        ],
+      },
+      {
+        id: "to",
+        messages: [
+          {
+            id: "to",
+            labelIds: ["INBOX"],
+            payload: headers("security@rakazo.com"),
+          },
+        ],
+      },
+    ]);
+    const oauth = new auth.OAuth2();
+    oauth.setCredentials({ access_token: "access-token" });
+    const provider = new GmailProvider(new gmail_v1.Gmail({ auth: oauth }));
+    const result = await provider.getThreadsWithQuery({
+      query: { toEmail: "@rakazo.com", labelIds: ["INBOX"] },
+    });
+    expect(result.threads.map(({ id }) => id)).toEqual(["hit", "to"]);
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ q: "{to:rakazo.com cc:rakazo.com}" }),
     );
   });
 

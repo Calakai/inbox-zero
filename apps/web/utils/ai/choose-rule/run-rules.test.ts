@@ -819,6 +819,35 @@ describe("runRules draft attribution persistence", () => {
   });
 });
 
+describe("runRules saved delays on actions that can't be delayed", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("runs the action now instead of dropping it", async () => {
+    const webhookAction = getAction({
+      id: "webhook-action-1",
+      type: ActionType.CALL_WEBHOOK,
+      url: "https://example.com/webhook",
+      delayInMinutes: 30,
+    });
+    const webhookRule = createRule("webhook-rule", null, [webhookAction]);
+
+    mockMatchingRules([{ rule: webhookRule, matchReasons: [] }]);
+    prisma.executedRule.findFirst.mockResolvedValue(null);
+    vi.mocked(getActionItemsWithAiArgs).mockResolvedValue([
+      webhookAction,
+    ] as any);
+    vi.mocked(executeAct).mockResolvedValue(ExecutedRuleStatus.APPLIED);
+    mockExecutedRuleCreate({ rule: webhookRule, actionItems: [webhookAction] });
+
+    const results = await runRulesWithDefaults({ rules: [webhookRule] });
+
+    expect(executeAct).toHaveBeenCalled();
+    expect(results[0]?.status).toBe(ExecutedRuleStatus.APPLIED);
+  });
+});
+
 describe("runRules outbound guardrails", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -969,6 +998,43 @@ describe("runRules selection metadata", () => {
         isThread: true,
         skippedThreadRuleNames: ["Notification"],
       },
+    });
+  });
+});
+
+describe("runRules conversation meta rule", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("does not inherit a status rule's sender patterns or static conditions", async () => {
+    vi.mocked(findMatchingRules).mockResolvedValue({
+      matches: [],
+      reasoning: "No rules matched",
+    } as any);
+
+    await runRulesWithDefaults({
+      rules: [
+        {
+          ...createRule("to-reply-rule", SystemType.TO_REPLY),
+          groupId: "to-reply-group",
+          from: "@example.com",
+        },
+        createRule("fyi-rule", SystemType.FYI),
+      ],
+      isTest: true,
+    });
+
+    const { rules } = vi.mocked(findMatchingRules).mock.calls[0][0];
+    const metaRule = rules.find(
+      (rule) => rule.id === CONVERSATION_TRACKING_META_RULE_ID,
+    );
+    expect(metaRule).toMatchObject({
+      groupId: null,
+      from: null,
+      to: null,
+      subject: null,
+      body: null,
     });
   });
 });

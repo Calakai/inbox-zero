@@ -7,6 +7,9 @@ import {
 import { getUserVisibleToolFailureMessage } from "@/utils/ai/assistant/chat-response-guard";
 import { pluralize } from "@/utils/string";
 
+// The rail draws a step with this meta as waiting, not done.
+export const WAITING_META = "waiting for you";
+
 export type StepStatus = "running" | "done" | "failed";
 
 export type RailStep = {
@@ -146,7 +149,11 @@ export function getStepDescriptor(part: ToolLikePart): {
   meta?: string;
   needsAction?: boolean;
 } {
-  const labels = getToolLabels(part);
+  const settled = getSettled(part.output);
+  const output = settled
+    ? { ...(part.output as object), ...settled }
+    : part.output;
+  const labels = getToolLabels({ ...part, output } as ToolLikePart);
 
   if (part.state === "input-streaming" || part.state === "input-available") {
     return { status: "running", label: labels.running };
@@ -157,12 +164,18 @@ export function getStepDescriptor(part: ToolLikePart): {
     return { status: "failed", label: labels.failed, meta: failure.reason };
   }
 
-  const pending = needsAction(part.output);
+  const pending = needsAction(output);
   return {
     status: "done",
     label: labels.done,
-    meta: pending ? "waiting for you" : labels.meta,
-    needsAction: pending,
+    meta: pending ? WAITING_META : labels.meta,
+    // A card answered just now stays unfolded: folding it away would remount it
+    // from the saved output and lose what it shows.
+    // An unanswered split delete stays unfolded too, so its button stays in view.
+    needsAction:
+      pending ||
+      Boolean(settled) ||
+      (isRecord(part.output) && isRecord(part.output.pendingDelete)),
   };
 }
 
@@ -216,6 +229,9 @@ export function getManageInboxActionLabel({
   }
   if (action === "trash_threads") {
     return inProgress ? "Trashing emails" : "Trashed emails";
+  }
+  if (action === "delete_drafts") {
+    return inProgress ? "Deleting drafts" : "Deleted drafts";
   }
   if (action === "label_threads") {
     return inProgress ? "Labeling emails" : "Labeled emails";
@@ -288,8 +304,19 @@ function getFailure(part: ToolLikePart): { reason?: string } | null {
   };
 }
 
+function getSettled(output: unknown) {
+  if (!isRecord(output) || !isRecord(output.settled)) return null;
+  return output.settled;
+}
+
 function needsAction(output: unknown) {
-  if (!isRecord(output) || output.requiresConfirmation !== true) return false;
+  if (!isRecord(output)) return false;
+  // A split delete is never saved as answered: the rail settles it from the
+  // account's splits after a reload.
+  if (isRecord(output.pendingDelete)) {
+    return output.confirmationState !== "confirmed";
+  }
+  if (output.requiresConfirmation !== true) return false;
   const state = output.confirmationState ?? "pending";
   return state === "pending" || state === "processing";
 }
@@ -352,21 +379,43 @@ function getToolLabels(part: ToolLikePart): ToolLabels {
       return plain(READ, "rule execution details");
     case "getLearnedPatterns":
       return plain(READ, "learned patterns");
+    case "testRulesOnEmail":
+      return plain(["Testing", "Tested", "test"], "rules on this email");
+    case "controlMailScreen":
+      return plain(UPDATE, "your mail screen");
+    case "manageSplitInbox":
+      return getSplitInboxLabels(input, output);
+    case "bulkManageInbox":
+      return plain(
+        CHECK,
+        "matching emails",
+        getToolSuccessMessage(output) ?? undefined,
+      );
     case "runRulesOnEmail":
       return getRunRulesLabels(input, output);
     case "createRule":
-      return plain(CREATE, quoted("rule", getField(input, "name")));
+      return confirmable(
+        CREATE,
+        quoted("rule", getField(input, "name")),
+        output,
+      );
     case "updateRule":
-      return plain(UPDATE, quoted("rule", getField(input, "ruleName")));
+      return confirmable(
+        UPDATE,
+        quoted("rule", getField(input, "ruleName")),
+        output,
+      );
     case "updateRuleConditions":
-      return plain(
+      return confirmable(
         UPDATE,
         `conditions of ${quoted("rule", getField(input, "ruleName"))}`,
+        output,
       );
     case "updateRuleActions":
-      return plain(
+      return confirmable(
         UPDATE,
         `actions of ${quoted("rule", getField(input, "ruleName"))}`,
+        output,
       );
     case "deleteRule":
       return getDeleteRuleLabels(
@@ -385,7 +434,7 @@ function getToolLabels(part: ToolLikePart): ToolLabels {
     case "addToKnowledgeBase":
       return plain(["Adding", "Added", "add"], "to knowledge base");
     case "saveMemory":
-      return plain(["Saving", "Saved", "save"], "memory");
+      return confirmable(["Saving", "Saved", "save"], "memory", output);
     case "searchMemories": {
       const memories = getField<unknown[]>(output, "memories");
       return plain(
@@ -402,12 +451,17 @@ function getToolLabels(part: ToolLikePart): ToolLabels {
         "sender categories",
         getSenderCategoryOverviewMeta(output),
       );
-    case "startSenderCategorization":
-      return plain(
+    case "startSenderCategorization": {
+      const labels = plain(
         ["Starting", "Started", "start"],
         "sender categorization",
         getStartSenderCategorizationMeta(output),
       );
+      // Blocked on an upgrade is not a started run.
+      return getField<boolean>(output, "upgradeRequired")
+        ? { ...labels, done: "Did not start sender categorization" }
+        : labels;
+    }
     case "getSenderCategorizationStatus":
       return plain(
         CHECK,
@@ -452,6 +506,21 @@ function plain(
   };
 }
 
+// A change still waiting on its card has not happened, so it isn't "Created".
+function confirmable(
+  words: Words,
+  object: string,
+  output: unknown,
+): ToolLabels {
+  const labels = plain(words, object);
+  const waiting =
+    getField<boolean>(output, "requiresConfirmation") === true &&
+    getField(output, "confirmationState") !== "confirmed";
+  return waiting
+    ? { ...labels, done: `Asked to ${words[2]} ${object}` }
+    : labels;
+}
+
 function getSearchInboxLabels(input: unknown, output: unknown): ToolLabels {
   const query = shorten(
     getField<string>(input, "query") ||
@@ -488,7 +557,9 @@ function getManageInboxLabels(input: unknown, output: unknown): ToolLabels {
     : (getField<number>(output, "successCount") ??
       getField<number>(output, "requestedCount"));
   const failed = getField<number>(output, "failedCount");
-  const noun = isSenderAction ? "sender" : "email";
+  let noun = isSenderAction ? "sender" : "email";
+  // Matches what the delete drafts card counts.
+  if (action === "delete_drafts") noun = "conversation";
   const meta = [
     typeof done === "number" ? count(done, noun) : undefined,
     failed ? `${failed} failed` : undefined,
@@ -496,9 +567,20 @@ function getManageInboxLabels(input: unknown, output: unknown): ToolLabels {
     .filter(Boolean)
     .join(", ");
 
+  // A delete waiting on its card, or dismissed there, has not happened.
+  const confirmationState =
+    getField<boolean>(output, "requiresConfirmation") &&
+    (getField<string>(output, "confirmationState") ?? "pending");
+  const bareVerb = getManageInboxBareVerb(action, read);
+  let doneLabel = getManageInboxActionLabel(base);
+  if (confirmationState === "cancelled") doneLabel = `Did not ${bareVerb}`;
+  else if (confirmationState && confirmationState !== "confirmed") {
+    doneLabel = `Asked to ${bareVerb}`;
+  }
+
   return {
     running: `${getManageInboxActionLabel({ ...base, inProgress: true })}…`,
-    done: getManageInboxActionLabel(base),
+    done: doneLabel,
     failed: `Couldn't ${getManageInboxBareVerb(action, read)}`,
     meta: meta || undefined,
   };
@@ -517,6 +599,8 @@ function getManageInboxBareVerb(
       return "archive emails";
     case "trash_threads":
       return "trash emails";
+    case "delete_drafts":
+      return "delete drafts";
     case "label_threads":
       return "label emails";
     case "remove_label_threads":
@@ -549,8 +633,26 @@ function getRunRulesLabels(input: unknown, output: unknown): ToolLabels {
   };
 }
 
+function getSplitInboxLabels(input: unknown, output: unknown): ToolLabels {
+  const action = getField<string>(input, "action");
+  const split = getField<{ name?: string }>(output, "split");
+  const object = quoted("split", split?.name ?? getField(input, "name"));
+  if (action === "create") return plain(CREATE, object);
+  if (action === "delete") {
+    return getDeleteRuleLabels(object, {
+      requiresConfirmation: Boolean(getField(output, "pendingDelete")),
+      confirmationState: getField(output, "confirmationState"),
+    });
+  }
+  if (action === "update" || action === "hideFromAll" || action === "showInAll")
+    return plain(UPDATE, object);
+  return plain(READ, "your split inbox");
+}
+
 function getDeleteRuleLabels(object: string, output: unknown): ToolLabels {
-  const confirming = getField<boolean>(output, "requiresConfirmation") === true;
+  const confirming =
+    getField<boolean>(output, "requiresConfirmation") === true &&
+    getField(output, "confirmationState") !== "confirmed";
   return {
     running: `Preparing to delete ${object}…`,
     done: confirming ? `Prepared to delete ${object}` : `Deleted ${object}`,
@@ -607,6 +709,7 @@ function getSenderCategoryOverviewMeta(output: unknown) {
 }
 
 function getStartSenderCategorizationMeta(output: unknown) {
+  if (getField<boolean>(output, "upgradeRequired")) return "needs AI access";
   if (getField<boolean>(output, "alreadyRunning")) return "already running";
   const queued = getField<number>(output, "totalQueuedSenders") ?? 0;
   return queued > 0 ? count(queued, "sender") : "no senders to categorize";

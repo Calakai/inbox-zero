@@ -7,10 +7,21 @@ export type InboxZeroDesktopApi = {
   signalReady?: () => void;
   setUnreadCount?: (count: number) => void;
   openWindow?: (path: string) => Promise<void>;
+  /**
+   * False delegates navigation to the renderer. True means the shell is loading
+   * the inbox. "current" leaves the existing view in place, and "reused" shows
+   * an already-loaded view.
+   */
+  switchInbox?: (path: string) => Promise<boolean | "current" | "reused">;
+  signalInboxReady?: (accountId: string) => void;
+  onResetCombinedInbox?: (
+    listener: (splitId: string | null) => void,
+  ) => () => void;
   startAuth: (
     provider: DesktopAuthProvider,
     options?: { callbackPath?: string },
   ) => Promise<void>;
+  supportsNoMatchingMessage?: boolean;
   mailEngine?: (payload: unknown) => Promise<unknown>;
   mailEngineSubscribe?: (input: unknown) => Promise<unknown>;
   mailEngineUnsubscribe?: (subscriptionId: string) => Promise<unknown>;
@@ -21,6 +32,8 @@ export type InboxZeroDesktopApi = {
   onUpdateStatus?: (
     listener: (status: DesktopUpdateStatus) => void,
   ) => () => void;
+  /** True while the app opens the local mailbox, including any migrations. */
+  onMailEngineOpening?: (listener: (opening: boolean) => void) => () => void;
   installUpdate?: () => Promise<void>;
   wipeMailbox?: () => Promise<unknown>;
   getDesktopHealth?: () => Promise<DesktopHealth | null>;
@@ -38,6 +51,16 @@ type DesktopDurationSummary = {
   maxMs: number;
 };
 
+type DesktopMailSyncFreshness = {
+  provider: "google" | "microsoft";
+  connection: "ready" | "offline" | "blocked_auth";
+  newestInboxMessageAgeMs: number | null;
+  streams: number;
+  streamsBehind: number;
+  streamsPaused: number;
+  oldestStreamCaughtUpAgeMs: number | null;
+};
+
 /** Aggregated since the previous call from any window. */
 export type DesktopHealth = {
   version: string;
@@ -51,6 +74,8 @@ export type DesktopHealth = {
       sqliteReadMs: DesktopDurationSummary | null;
       sqliteWriteMs: DesktopDurationSummary | null;
       mailCommandMs?: DesktopDurationSummary | null;
+      /** Missing from older desktop builds; one entry per local account. */
+      mailSync?: DesktopMailSyncFreshness[] | null;
     } | null;
   } | null;
   mailboxBytes: number;

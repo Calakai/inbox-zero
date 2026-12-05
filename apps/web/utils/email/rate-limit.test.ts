@@ -5,6 +5,7 @@ import { createTestLogger } from "@/__tests__/helpers";
 import {
   assertProviderNotRateLimited,
   getEmailProviderRateLimitState,
+  getProviderRateLimitRetryAfterSeconds,
   recordRateLimitFromApiError,
   recordProviderRateLimitFromError,
   setEmailProviderRateLimitState,
@@ -357,5 +358,84 @@ describe("email provider rate-limit state", () => {
         logger,
       }),
     ).resolves.toBe("google");
+  });
+});
+
+describe("getProviderRateLimitRetryAfterSeconds", () => {
+  it("uses the retry time stored by rate-limit mode", () => {
+    const error = new ProviderRateLimitModeError({
+      provider: "google",
+      retryAt: new Date(Date.now() + 120_000),
+    });
+
+    const seconds = getProviderRateLimitRetryAfterSeconds({
+      error,
+      provider: "google",
+    });
+
+    expect(seconds).toBeGreaterThanOrEqual(119);
+    expect(seconds).toBeLessThanOrEqual(120);
+  });
+
+  it("uses the Retry-After header from an Outlook throttling response", () => {
+    const seconds = getProviderRateLimitRetryAfterSeconds({
+      error: {
+        statusCode: 429,
+        code: "TooManyRequests",
+        message: "Application is over its MailboxConcurrency limit.",
+        response: { headers: { "retry-after": "37" } },
+      },
+      provider: "microsoft",
+    });
+
+    expect(seconds).toBe(37);
+  });
+
+  it("waits out Gmail's per-minute quota when Gmail gives no retry time", () => {
+    const seconds = getProviderRateLimitRetryAfterSeconds({
+      error: Object.assign(
+        new Error("Quota exceeded for quota metric 'Queries' per minute"),
+        { status: 429 },
+      ),
+      provider: "google",
+    });
+
+    expect(seconds).toBe(60);
+  });
+
+  it("waits out the quota when Gmail sends Retry-After: 0", () => {
+    const seconds = getProviderRateLimitRetryAfterSeconds({
+      error: {
+        status: 429,
+        message: "Too Many Requests",
+        response: { headers: { "retry-after": "0" } },
+      },
+      provider: "google",
+    });
+
+    expect(seconds).toBe(60);
+  });
+
+  it("uses the retry time Gmail states in its error message", () => {
+    const retryAt = new Date(Date.now() + 20_000).toISOString();
+    const seconds = getProviderRateLimitRetryAfterSeconds({
+      error: Object.assign(
+        new Error(`User-rate limit exceeded. Retry after ${retryAt}`),
+        { status: 429 },
+      ),
+      provider: "google",
+    });
+
+    expect(seconds).toBeGreaterThanOrEqual(19);
+    expect(seconds).toBeLessThanOrEqual(20);
+  });
+
+  it("returns nothing for errors that are not rate limits", () => {
+    expect(
+      getProviderRateLimitRetryAfterSeconds({
+        error: Object.assign(new Error("Not found"), { code: 404 }),
+        provider: "google",
+      }),
+    ).toBeUndefined();
   });
 });

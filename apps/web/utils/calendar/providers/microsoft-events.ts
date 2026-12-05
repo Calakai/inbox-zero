@@ -4,7 +4,10 @@ import type {
   InvitationResponse,
   InvitationEvent,
 } from "@/utils/calendar/invitations/parser";
-import { escapeODataString } from "@/utils/outlook/odata-escape";
+import {
+  encodeODataFilter,
+  escapeODataString,
+} from "@/utils/outlook/odata-escape";
 import type { Client } from "@microsoft/microsoft-graph-client";
 import { getCalendarClientWithRefresh } from "@/utils/outlook/calendar-client";
 import type {
@@ -54,6 +57,7 @@ type MicrosoftEvent = {
   isOnlineMeeting?: boolean;
   onlineMeetingProvider?: string;
   isCancelled?: boolean;
+  isAllDay?: boolean;
   singleValueExtendedProperties?: Array<{ id: string; value: string }>;
   responseStatus?: { response?: string };
 };
@@ -228,7 +232,7 @@ export class MicrosoftCalendarEventProvider implements CalendarEventProvider {
     const result = await client
       .api("/me/calendar/events")
       .query({
-        $filter: `iCalUId eq '${escapeODataString(uid)}'`,
+        $filter: encodeODataFilter(`iCalUId eq '${escapeODataString(uid)}'`),
         $top: 2,
         $expand: APPOINTMENT_SEQUENCE_EXPAND,
       })
@@ -390,8 +394,12 @@ export class MicrosoftCalendarEventProvider implements CalendarEventProvider {
         ),
       startTime: new Date(event.start?.dateTime || Date.now()),
       endTime: new Date(event.end?.dateTime || Date.now()),
+      ...(event.isAllDay ? { isAllDay: true } : {}),
       organizerEmail: event.organizer?.emailAddress?.address || undefined,
       isOrganizer: event.isOrganizer,
+      userDeclined: event.responseStatus?.response
+        ? event.responseStatus.response === "declined"
+        : undefined,
       attendees:
         event.attendees?.map((attendee) => ({
           email: attendee.emailAddress?.address || "",

@@ -4,7 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   app,
-  BrowserWindow,
+  BaseWindow,
+  clipboard,
   dialog,
   ipcMain,
   nativeTheme,
@@ -15,6 +16,7 @@ import {
   session,
   shell,
   utilityProcess,
+  WebContentsView,
   type Session,
   type WebContents,
   type IpcMainEvent,
@@ -39,6 +41,7 @@ import {
   findDesktopProtocolUrl,
   getDesktopAppOrigin,
   getDesktopBrowserStartUrl,
+  getDesktopAccountLinkingBrowserUrl,
   getDesktopHomeUrl,
   getDesktopLocalMailUrl,
   getDesktopMailAccountId,
@@ -56,7 +59,12 @@ import {
   shouldSmokeLocalMail,
   shouldUseLocalMailRenderer,
 } from "./desktop";
+import { installDesktopWindowFocus } from "./window-focus";
 import { createMailNotifier } from "./mail-notifications";
+import {
+  createMenuBarHandoff,
+  isMenuBarSessionCookie,
+} from "./menu-bar-handoff";
 import { captureDesktopError, initDesktopSentry } from "./sentry";
 import { startEventLoopDelayMonitor } from "./health";
 import { readDesktopAttachment } from "./mail-engine/attachment";
@@ -85,16 +93,31 @@ const DESKTOP_AUTH_PROOF_TTL_MS = 5 * 60 * 1000;
 const PENDING_CALLBACK_PATH_FILE = "pending-auth-callback-path";
 const LAST_APP_URL_FILE = "last-app-url";
 const WINDOWS_STATE_FILE = "windows.json";
+const MAX_INBOX_TABS_PER_WINDOW = 3;
+const INBOX_SWITCH_TIMEOUT_MS = 4000;
 
-const windows: BrowserWindow[] = [];
-const lastUrlByWindow = new WeakMap<BrowserWindow, string>();
+type AppTab = {
+  view: WebContentsView;
+  contents: WebContents;
+  inboxReady?: boolean;
+  // Last URL worth restoring on the next launch; unset on the login page.
+  restoreUrl?: string;
+};
+type AppWindow = {
+  window: BaseWindow;
+  tabs: AppTab[];
+  activeTab: AppTab;
+  pendingInbox?: { tab: AppTab; url: string; timeout: NodeJS.Timeout };
+};
+
+const appWindows: AppWindow[] = [];
 const unreadByContents = new Map<number, number>();
 const loadRecoveryByContents = new Map<
   number,
   ReturnType<typeof installDesktopLoadRecovery>
 >();
 let lastResumedAt: number | null = null;
-let lastFocused: BrowserWindow | null = null;
+let lastFocused: AppWindow | null = null;
 let persistWindowsTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingAuthProof: { verifier: string; expiresAt: number } | null = null;
 const handledAuthStates = new Set<string>();
@@ -112,10 +135,11 @@ const localMailUrl = shouldUseLocalMailRenderer()
   : null;
 const mailNotifier = createMailNotifier({
   origin: appOrigin,
-  isFocused: () => windows.some((window) => window.isFocused()),
+  isFocused: () => appWindows.some(({ window }) => window.isFocused()),
   isSupported: () => Notification.isSupported(),
   createNotification: (options) => new Notification(options),
   openWindow: openAppWindow,
+  copyText: (text) => clipboard.writeText(text),
 });
 type DesktopUpdateStatus =
   | ({ state: "downloading" } & DesktopDownloadProgress)
@@ -125,6 +149,8 @@ type DesktopUpdateStatus =
 let downloadPercent: number | null = null;
 let updateStatus: DesktopUpdateStatus = null;
 const updateStatusSubscribers = new Map<WebContents, () => void>();
+let mailEngineOpening = false;
+const mailEngineOpeningSubscribers = new Set<WebContents>();
 let refreshDesktopMenu: (() => void) | undefined;
 
 const gotTheLock = app.requestSingleInstanceLock();
@@ -158,7 +184,39 @@ function startDesktopApp() {
     const url = new URL(callbackPath, appOrigin).toString();
     if (!isAllowedDesktopNavigation(url, appOrigin, localMailRendererFile))
       return;
-    openAppWindow(url, { navigate: true });
+    // The account switcher's modifier-click opens a separate visible window
+    // when this account is only cached in the current one.
+    openAppWindow(url, { navigate: true, reuseCachedInbox: false });
+  });
+  ipcMain.handle("desktop:switch-inbox", (event, path: unknown) => {
+    if (!isTrustedDesktopEvent(event)) return false;
+    const source = findTab((tab) => tab.contents === event.sender);
+    const callbackPath = normalizeDesktopCallbackPath(path);
+    if (!source || source.appWindow.activeTab !== source.tab || !callbackPath)
+      return false;
+    const url = new URL(callbackPath, appOrigin).toString();
+    if (
+      !getDesktopMailAccountId(url, appOrigin) ||
+      !getDesktopMailAccountId(source.tab.contents.getURL(), appOrigin)
+    ) {
+      return false;
+    }
+    return switchInbox(source.appWindow, url);
+  });
+  ipcMain.on("desktop:inbox-ready", (event, accountId: unknown) => {
+    if (!isTrustedDesktopEvent(event)) return;
+    const match = findTab((tab) => tab.contents === event.sender);
+    if (!match) return;
+    const { appWindow, tab } = match;
+    const url = tab.contents.getURL();
+    if (
+      typeof accountId !== "string" ||
+      getDesktopMailAccountId(url, appOrigin) !== accountId
+    ) {
+      return;
+    }
+    tab.inboxReady = true;
+    if (appWindow.pendingInbox?.tab === tab) activateInbox(appWindow, tab);
   });
   ipcMain.handle("mail-engine", (event, payload: unknown) => {
     if (!isTrustedDesktopEvent(event)) return { status: "invalid" };
@@ -170,6 +228,7 @@ function startDesktopApp() {
     return readDesktopAttachment({
       payload,
       origin: appOrigin,
+      client: desktopMailClient(),
       fetch: (url, init) => event.sender.session.fetch(url, init),
     });
   });
@@ -180,6 +239,7 @@ function startDesktopApp() {
   });
   ipcMain.handle("mail-engine-wipe", async (event) => {
     if (!isTrustedDesktopEvent(event)) return { status: "invalid" };
+    for (const appWindow of appWindows) closeInactiveInboxes(appWindow);
     await wipeDesktopMailOwner();
     return { status: "ok" };
   });
@@ -191,6 +251,17 @@ function startDesktopApp() {
   ipcMain.on("desktop:update-status-unsubscribe", (event) => {
     if (!isTrustedDesktopEvent(event)) return;
     updateStatusSubscribers.get(event.sender)?.();
+  });
+  ipcMain.handle("desktop:mail-engine-opening", (event) => {
+    if (!isTrustedDesktopEvent(event)) return false;
+    const contents = event.sender;
+    if (!mailEngineOpeningSubscribers.has(contents)) {
+      mailEngineOpeningSubscribers.add(contents);
+      contents.once("destroyed", () =>
+        mailEngineOpeningSubscribers.delete(contents),
+      );
+    }
+    return mailEngineOpening;
   });
   ipcMain.handle("desktop:install-update", (event) => {
     if (!isTrustedDesktopEvent(event)) return;
@@ -270,11 +341,12 @@ function startDesktopApp() {
   app.on("before-quit", () => {
     isQuitting = true;
     // Skip if windows already closed; last-window `close` already wrote the snapshot.
-    if (windows.length > 0) persistWindowsNow();
+    if (appWindows.length > 0) persistWindowsNow();
     closeDesktopMailOwner().catch(() => undefined);
   });
 
   app.whenReady().then(async () => {
+    let syncMenuBarHelper: ReturnType<typeof createMenuBarHandoff> | undefined;
     let desktopUpdateReady = false;
     const applyDesktopMenu = () => {
       configureDesktopApplicationMenu({
@@ -285,16 +357,16 @@ function startDesktopApp() {
             installUpdate();
             return;
           }
-          checkForDesktopUpdatesManually(
-            () => {
-              isQuitting = true;
-            },
-            { showsProgressInApp: hasVisibleUpdateStatusSubscriber },
-          ).catch(logDesktopUpdateError);
+          checkForDesktopUpdatesManually(prepareToQuitForUpdate, {
+            showsProgressInApp: hasVisibleUpdateStatusSubscriber,
+          }).catch(logDesktopUpdateError);
         },
         createWindow: () => createAppWindow(),
+        getActiveContents: (window) =>
+          appWindows.find((appWindow) => appWindow.window === window)?.activeTab
+            .contents,
         openSettings: () => {
-          focusAppWindow().webContents.send("desktop:open-settings");
+          focusAppWindow().activeTab.contents.send("desktop:open-settings");
         },
         recordDiagnostics: () => {
           recordDesktopDiagnostics({
@@ -328,6 +400,34 @@ function startDesktopApp() {
         recovery.retryIfNotBooted();
       }
     });
+    if (
+      process.platform === "darwin" &&
+      app.isPackaged &&
+      !shouldSmokeLocalMail()
+    ) {
+      const desktopSession = session.fromPartition(PARTITION);
+      const originHost = new URL(appOrigin).hostname;
+      const sync = createMenuBarHandoff({
+        origin: appOrigin,
+        contentsPath: path.dirname(process.resourcesPath),
+        session: desktopSession,
+        openPath: (bundle) => shell.openPath(bundle),
+        onFailure: reportMenuBarFailure,
+        onIneligibleSession: offerMenuBarSignIn,
+      });
+      syncMenuBarHelper = sync;
+      desktopSession.cookies.on("changed", (_event, cookie, cause) => {
+        if (!isMenuBarSessionCookie(cookie) || cause === "overwrite") return;
+        const domain = cookie.domain?.replace(/^\./u, "");
+        if (
+          domain &&
+          domain !== originHost &&
+          !originHost.endsWith(`.${domain}`)
+        )
+          return;
+        sync();
+      });
+    }
     restoreAppWindows();
     const startupAuthUrl =
       pendingAuthUrl ?? findDesktopProtocolUrl(process.argv);
@@ -335,6 +435,7 @@ function startDesktopApp() {
     if (startupAuthUrl) {
       await handleAuthCallbackUrl(startupAuthUrl);
     }
+    syncMenuBarHelper?.();
     if (!shouldSmokeLocalMail()) {
       startDesktopAutoUpdate(undefined, {
         onUpdateReady: (version) => {
@@ -343,6 +444,7 @@ function startDesktopApp() {
           setDownloadProgress(null);
         },
         onDownloadProgress: setDownloadProgress,
+        prepareToQuit: prepareToQuitForUpdate,
       }).catch(logDesktopUpdateError);
     }
   });
@@ -359,9 +461,16 @@ function startDesktopApp() {
 }
 
 function installUpdate() {
-  installDownloadedDesktopUpdate(() => {
-    isQuitting = true;
-  }).catch(logDesktopUpdateError);
+  installDownloadedDesktopUpdate(prepareToQuitForUpdate).catch(
+    logDesktopUpdateError,
+  );
+}
+
+function prepareToQuitForUpdate() {
+  // On macOS the updater closes every window before `before-quit`, which then
+  // has no windows left to snapshot for the relaunch.
+  if (appWindows.length > 0) persistWindowsNow();
+  isQuitting = true;
 }
 
 function setDownloadProgress(progress: DesktopDownloadProgress | null) {
@@ -396,37 +505,42 @@ function subscribeToUpdateStatus(contents: WebContents) {
 // On macOS the last window hides instead of closing, so a toast there would
 // go unseen.
 function hasVisibleUpdateStatusSubscriber() {
-  return [...updateStatusSubscribers.keys()].some((contents) =>
-    BrowserWindow.fromWebContents(contents)?.isVisible(),
-  );
+  return [...updateStatusSubscribers.keys()].some((contents) => {
+    const match = findTab((tab) => tab.contents === contents);
+    return (
+      match?.appWindow.activeTab === match?.tab &&
+      match?.appWindow.window.isVisible()
+    );
+  });
 }
 
 function syncUpdateProgressBar() {
-  const onView = windows.some(
-    (window) => window.isFocused() && window.isVisible(),
+  const onView = appWindows.some(
+    ({ window }) => window.isFocused() && window.isVisible(),
   );
   const progress =
     downloadPercent === null || !onView
       ? -1
       : Math.min(1, Math.max(0, downloadPercent / 100));
-  for (const window of windows) {
+  for (const { window } of appWindows) {
     if (!window.isDestroyed()) window.setProgressBar(progress);
   }
 }
 
 function restoreAppWindows() {
   for (const state of readStoredWindowStates()) createAppWindow(state);
-  if (windows.length === 0) createAppWindow();
+  if (appWindows.length === 0) createAppWindow();
 }
 
 function createAppWindow(options?: {
   url?: string;
   bounds?: DesktopWindowBounds;
   isMaximized?: boolean;
-}) {
-  const existing = windows[0];
-  if (windows.length === 1 && existing && !existing.isVisible()) {
-    if (options?.url) existing.loadURL(options.url).catch(() => {});
+}): AppWindow {
+  const existing = appWindows[0];
+  if (appWindows.length === 1 && existing && !existing.window.isVisible()) {
+    if (options?.url)
+      existing.activeTab.contents.loadURL(options.url).catch(() => {});
     showWindow(existing);
     return existing;
   }
@@ -438,7 +552,7 @@ function createAppWindow(options?: {
     rendererFile: localMailRendererFile,
   });
   const bounds = resolveWindowBounds(options?.bounds);
-  const window = new BrowserWindow({
+  const window = new BaseWindow({
     width: bounds?.width ?? DEFAULT_DESKTOP_WINDOW_WIDTH,
     height: bounds?.height ?? DEFAULT_DESKTOP_WINDOW_HEIGHT,
     ...(bounds ? { x: bounds.x, y: bounds.y } : {}),
@@ -446,33 +560,26 @@ function createAppWindow(options?: {
     minHeight: MIN_DESKTOP_WINDOW_HEIGHT,
     title: "Inbox Zero",
     ...getDesktopWindowChrome(),
-    webPreferences: {
-      preload: path.join(import.meta.dirname, "preload.cjs"),
-      partition: PARTITION,
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      backgroundThrottling: false,
-    },
   });
-
-  // `closed` fires after the window is destroyed, when its webContents can no
-  // longer be read.
-  const contentsId = window.webContents.id;
-  windows.push(window);
-  lastFocused = window;
+  const tab = createAppTab(startUrl);
+  const appWindow: AppWindow = { window, tabs: [tab], activeTab: tab };
+  appWindows.push(appWindow);
+  lastFocused = appWindow;
+  window.contentView.addChildView(tab.view);
+  layoutTabs(appWindow);
   applyUnreadBadge();
-  rememberWindowUrl(window, startUrl);
-  if (options?.isMaximized) window.maximize();
 
-  window.on("page-title-updated", (event) => {
-    event.preventDefault();
-  });
-  window.on("focus", () => {
-    lastFocused = window;
-    applyUnreadBadge();
-    syncUpdateProgressBar();
-  });
+  window.on("resize", () => layoutTabs(appWindow));
+  installDesktopWindowFocus(
+    window,
+    () => appWindow.activeTab.contents,
+    () => {
+      lastFocused = appWindow;
+      applyUnreadBadge();
+      syncUpdateProgressBar();
+    },
+  );
+  if (options?.isMaximized) window.maximize();
   window.on("blur", () => {
     syncUpdateProgressBar();
   });
@@ -483,48 +590,216 @@ function createAppWindow(options?: {
   // Keep the last window alive on macOS so reopening from the dock is instant
   // instead of a cold page load. Extra windows close for real.
   window.on("close", (event) => {
-    if (process.platform === "darwin" && !isQuitting && windows.length <= 1) {
+    if (
+      process.platform === "darwin" &&
+      !isQuitting &&
+      appWindows.length <= 1
+    ) {
       event.preventDefault();
       window.hide();
-    } else if (!isQuitting && windows.length === 1) {
+    } else if (!isQuitting && appWindows.length === 1) {
       // Persist before the last window is removed so quit/close cannot write [].
       persistWindowsNow();
     }
   });
   window.on("closed", () => {
-    const index = windows.indexOf(window);
-    if (index !== -1) windows.splice(index, 1);
-    unreadByContents.delete(contentsId);
-    loadRecoveryByContents.delete(contentsId);
-    if (lastFocused === window) lastFocused = windows.at(-1) ?? null;
+    const index = appWindows.indexOf(appWindow);
+    if (index !== -1) appWindows.splice(index, 1);
+    clearTimeout(appWindow.pendingInbox?.timeout);
+    appWindow.pendingInbox = undefined;
+    for (const tab of appWindow.tabs) destroyAppTab(tab);
+    if (lastFocused === appWindow) lastFocused = appWindows.at(-1) ?? null;
     applyUnreadBadge();
-    if (!isQuitting && windows.length > 0) persistWindowsNow();
+    if (!isQuitting && appWindows.length > 0) persistWindowsNow();
   });
 
-  applyNavigationPolicy(window.webContents);
-  applyDesktopWindowDragRegion(window.webContents);
-  installDesktopContextMenu(window.webContents, {
+  tab.contents.loadURL(startUrl).catch(() => {});
+  return appWindow;
+}
+
+function createAppTab(startUrl: string): AppTab {
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(import.meta.dirname, "preload.cjs"),
+      partition: PARTITION,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  view.setBackgroundColor(getDesktopWindowChrome().backgroundColor);
+  const contents = view.webContents;
+  const tab: AppTab = { view, contents };
+  rememberTabUrl(tab, startUrl);
+
+  applyNavigationPolicy(contents);
+  applyDesktopWindowDragRegion(contents);
+  installDesktopContextMenu(contents, {
+    getWindow: () =>
+      findTab((candidate) => candidate === tab)?.appWindow.window,
     openExternal: (url) => {
       openExternal(url).catch(() => {});
     },
   });
-  window.webContents.on("did-navigate", (_event, url) => {
-    rememberWindowUrl(window, url);
+  contents.on("did-navigate", (_event, url) => {
+    tab.inboxReady = false;
+    const match = findTab((candidate) => candidate === tab);
+    if (match?.appWindow.activeTab === tab)
+      closeInactiveInboxes(match.appWindow);
+    rememberTabUrl(tab, url);
   });
-  window.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
-    if (isMainFrame) rememberWindowUrl(window, url);
+  contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (isMainFrame) rememberTabUrl(tab, url);
   });
   loadRecoveryByContents.set(
-    contentsId,
-    installDesktopLoadRecovery(window.webContents, {
+    contents.id,
+    installDesktopLoadRecovery(contents, {
       appOrigin,
-      getStartUrl: () => lastUrlByWindow.get(window) ?? startUrl,
+      getStartUrl: () => tab.restoreUrl ?? startUrl,
       onBootFailure: reportBootFailure,
     }),
   );
-  if (shouldSmokeLocalMail()) installLocalMailSmoke(window);
-  window.loadURL(startUrl).catch(() => {});
-  return window;
+  if (shouldSmokeLocalMail()) installLocalMailSmoke(contents);
+  return tab;
+}
+
+// Unlike a BrowserWindow, a BaseWindow does not destroy its views' pages when
+// it closes.
+function destroyAppTab(tab: AppTab) {
+  unreadByContents.delete(tab.contents.id);
+  loadRecoveryByContents.delete(tab.contents.id);
+  if (!tab.contents.isDestroyed()) tab.contents.close();
+}
+
+function switchInbox(
+  appWindow: AppWindow,
+  url: string,
+): boolean | "current" | "reused" {
+  if (appWindow.pendingInbox?.url === url) return true;
+  if (appWindow.pendingInbox) {
+    removeInactiveInbox(appWindow, appWindow.pendingInbox.tab);
+  }
+  const activeTab = appWindow.activeTab;
+  const activeUrl = activeTab.contents.getURL();
+  if (activeUrl === url) return "current";
+
+  const target = new URL(url);
+  const targetIsCombined = target.searchParams.get("accountScope") === "all";
+  // A tab click with an explicit search or filter still opens that view.
+  target.searchParams.delete("accountScope");
+  target.searchParams.sort();
+  // The combined view can apply the requested split while it clears search.
+  const hasReusableCombinedSplit =
+    targetIsCombined &&
+    target.searchParams.size === 1 &&
+    target.searchParams.has("split");
+  const canRestoreView =
+    !target.hash && (!target.search || hasReusableCombinedSplit);
+  // The combined inbox still uses the route account as the default sender.
+  const matchesTargetInbox = (tabUrl: string) => {
+    const current = URL.parse(tabUrl);
+    return (
+      current?.origin === target.origin &&
+      current.pathname === target.pathname &&
+      (current.searchParams.get("accountScope") === "all") === targetIsCombined
+    );
+  };
+  if (matchesTargetInbox(activeUrl)) return false;
+  const sameInbox = appWindow.tabs.find(
+    (tab) =>
+      !tab.contents.isDestroyed() && matchesTargetInbox(tab.contents.getURL()),
+  );
+  const matchesTargetView = (tabUrl: string) => {
+    const current = new URL(tabUrl);
+    current.searchParams.delete("accountScope");
+    if (!target.searchParams.has("thread-id")) {
+      current.searchParams.delete("thread-id");
+      current.searchParams.delete("thread-account-id");
+    }
+    current.searchParams.sort();
+    return current.search === target.search && current.hash === target.hash;
+  };
+  if (
+    sameInbox?.inboxReady &&
+    !sameInbox.contents.isCrashed() &&
+    (canRestoreView || matchesTargetView(sameInbox.contents.getURL()))
+  ) {
+    if (targetIsCombined) {
+      sameInbox.contents.send(
+        "desktop:reset-combined-inbox",
+        target.searchParams.get("split"),
+      );
+    }
+    activateInbox(appWindow, sameInbox);
+    return "reused";
+  }
+  if (sameInbox) removeInactiveInbox(appWindow, sameInbox);
+
+  const tab = createAppTab(url);
+  appWindow.tabs.push(tab);
+  layoutTabs(appWindow);
+  // Old web deployments and accounts that are still syncing may not report
+  // readiness. Show their normal loading or error state after a bounded wait.
+  const timeout = setTimeout(
+    () => activateInbox(appWindow, tab),
+    INBOX_SWITCH_TIMEOUT_MS,
+  );
+  appWindow.pendingInbox = { tab, url, timeout };
+  tab.contents.loadURL(url).then(
+    () => {
+      if (
+        appWindow.pendingInbox?.tab === tab &&
+        tab.contents.getURL() !== url
+      ) {
+        activateInbox(appWindow, tab);
+      }
+    },
+    () => {
+      if (appWindow.pendingInbox?.tab !== tab) return;
+      removeInactiveInbox(appWindow, tab);
+      appWindow.activeTab.contents.loadURL(url).catch(() => {});
+    },
+  );
+  return true;
+}
+
+function activateInbox(appWindow: AppWindow, tab: AppTab) {
+  const { window, activeTab } = appWindow;
+  if (window.isDestroyed() || tab.contents.isDestroyed()) return;
+  clearTimeout(appWindow.pendingInbox?.timeout);
+  appWindow.pendingInbox = undefined;
+  appWindow.activeTab = tab;
+  appWindow.tabs = [tab, ...appWindow.tabs.filter((entry) => entry !== tab)];
+  window.contentView.addChildView(tab.view);
+  window.contentView.removeChildView(activeTab.view);
+  if (window.isFocused()) tab.contents.focus();
+  for (const older of appWindow.tabs.slice(MAX_INBOX_TABS_PER_WINDOW)) {
+    removeInactiveInbox(appWindow, older);
+  }
+  applyUnreadBadge();
+  syncUpdateProgressBar();
+  schedulePersistWindows();
+}
+
+function closeInactiveInboxes(appWindow: AppWindow) {
+  for (const tab of appWindow.tabs) {
+    if (tab !== appWindow.activeTab) removeInactiveInbox(appWindow, tab);
+  }
+}
+
+function removeInactiveInbox(appWindow: AppWindow, tab: AppTab) {
+  if (appWindow.pendingInbox?.tab === tab) {
+    clearTimeout(appWindow.pendingInbox.timeout);
+    appWindow.pendingInbox = undefined;
+  }
+  appWindow.tabs = appWindow.tabs.filter((entry) => entry !== tab);
+  destroyAppTab(tab);
+}
+
+function layoutTabs({ window, tabs }: AppWindow) {
+  const [width, height] = window.getContentSize();
+  for (const tab of tabs) tab.view.setBounds({ x: 0, y: 0, width, height });
 }
 
 function reportBootFailure(failure: DesktopBootFailure) {
@@ -551,7 +826,10 @@ function resolveWindowBounds(
       screen.getDisplayMatching(stored).workArea,
     );
   }
-  const source = lastFocused && !lastFocused.isDestroyed() ? lastFocused : null;
+  const source =
+    lastFocused && !lastFocused.window.isDestroyed()
+      ? lastFocused.window
+      : null;
   if (!source) return;
   const bounds = source.getNormalBounds();
   return fitWindowBoundsToWorkArea(
@@ -560,16 +838,16 @@ function resolveWindowBounds(
   );
 }
 
-function rememberWindowUrl(window: BrowserWindow, url: string) {
+function rememberTabUrl(tab: AppTab, url: string) {
   if (url.startsWith("data:") || url === "about:blank") return;
   if (URL.parse(url)?.pathname === "/login") {
-    lastUrlByWindow.delete(window);
+    tab.restoreUrl = undefined;
     clearMailIndicators();
     schedulePersistWindows();
     return;
   }
   if (getDesktopSessionRestoreUrl(appOrigin, url)) {
-    lastUrlByWindow.set(window, url);
+    tab.restoreUrl = url;
     schedulePersistWindows();
   }
 }
@@ -593,10 +871,10 @@ function schedulePersistWindows() {
 function persistWindowsNow() {
   clearTimeout(persistWindowsTimer);
   persistWindowsTimer = undefined;
-  const states = windows
-    .flatMap((window) => {
+  const states = appWindows
+    .flatMap(({ window, activeTab }) => {
       if (window.isDestroyed()) return [];
-      const url = lastUrlByWindow.get(window);
+      const url = activeTab.restoreUrl;
       if (!url) return [];
       return [
         {
@@ -621,7 +899,7 @@ function persistWindowsNow() {
 
 function isTrustedDesktopEvent(event: IpcMainEvent | IpcMainInvokeEvent) {
   if (
-    !windows.some((window) => event.sender === window.webContents) ||
+    !findTab((tab) => tab.contents === event.sender) ||
     event.senderFrame !== event.sender.mainFrame
   ) {
     return false;
@@ -632,8 +910,8 @@ function isTrustedDesktopEvent(event: IpcMainEvent | IpcMainInvokeEvent) {
 
 function applyUnreadBadge() {
   const count =
-    lastFocused && !lastFocused.isDestroyed()
-      ? (unreadByContents.get(lastFocused.webContents.id) ?? 0)
+    lastFocused && !lastFocused.window.isDestroyed()
+      ? (unreadByContents.get(lastFocused.activeTab.contents.id) ?? 0)
       : 0;
   setUnreadBadge(count);
 }
@@ -690,46 +968,85 @@ function guardNavigation(event: { preventDefault: () => void }, url: string) {
   openExternal(url).catch(showSignInError);
 }
 
-function openAppWindow(url: string, options?: { navigate?: boolean }) {
+function openAppWindow(
+  url: string,
+  options?: { navigate?: boolean; reuseCachedInbox?: boolean },
+) {
   const accountId = getDesktopMailAccountId(url, appOrigin);
-  const existing = accountId
-    ? windows.find((window) => windowAccountId(window) === accountId)
-    : undefined;
-  if (existing) {
-    if (options?.navigate) {
-      const current =
-        lastUrlByWindow.get(existing) ?? existing.webContents.getURL();
-      if (current !== url) existing.loadURL(url).catch(() => {});
-    }
-    showWindow(existing);
-    return existing;
+  if (!accountId) return createAppWindow({ url });
+
+  const targetIsCombined =
+    new URL(url).searchParams.get("accountScope") === "all";
+  const matchesScope = (tabUrl: string) =>
+    (URL.parse(tabUrl)?.searchParams.get("accountScope") === "all") ===
+    targetIsCombined;
+  const existing =
+    findTab(
+      (tab, appWindow) =>
+        appWindow.activeTab === tab &&
+        tabAccountId(tab) === accountId &&
+        matchesScope(tab.restoreUrl ?? tab.contents.getURL()),
+    ) ??
+    findTab(
+      (tab, appWindow) =>
+        options?.reuseCachedInbox !== false &&
+        appWindow.activeTab !== tab &&
+        tab.inboxReady === true &&
+        !tab.contents.isDestroyed() &&
+        !tab.contents.isCrashed() &&
+        getDesktopMailAccountId(tab.contents.getURL(), appOrigin) ===
+          accountId &&
+        matchesScope(tab.contents.getURL()),
+    ) ??
+    findTab(
+      (tab, appWindow) =>
+        appWindow.activeTab === tab && tabAccountId(tab) === accountId,
+    );
+  if (!existing) return createAppWindow({ url });
+
+  const { appWindow, tab } = existing;
+  if (appWindow.pendingInbox)
+    removeInactiveInbox(appWindow, appWindow.pendingInbox.tab);
+  if (tab !== appWindow.activeTab) activateInbox(appWindow, tab);
+  if (options?.navigate) {
+    const current = tab.restoreUrl ?? tab.contents.getURL();
+    if (current !== url) tab.contents.loadURL(url).catch(() => {});
   }
-  return createAppWindow({ url });
+  showWindow(appWindow);
+  return appWindow;
 }
 
-function windowAccountId(window: BrowserWindow) {
+function findTab(predicate: (tab: AppTab, appWindow: AppWindow) => boolean) {
+  for (const appWindow of appWindows) {
+    const tab = appWindow.tabs.find((tab) => predicate(tab, appWindow));
+    if (tab) return { appWindow, tab };
+  }
+}
+
+function tabAccountId(tab: AppTab) {
   return getDesktopMailAccountId(
-    lastUrlByWindow.get(window) ?? window.webContents.getURL(),
+    tab.restoreUrl ?? tab.contents.getURL(),
     appOrigin,
   );
 }
 
-function focusAppWindow(): BrowserWindow {
-  const window =
-    (lastFocused && !lastFocused.isDestroyed() ? lastFocused : windows[0]) ??
-    createAppWindow();
-  showWindow(window);
-  return window;
+function focusAppWindow(): AppWindow {
+  const appWindow =
+    (lastFocused && !lastFocused.window.isDestroyed()
+      ? lastFocused
+      : appWindows[0]) ?? createAppWindow();
+  showWindow(appWindow);
+  return appWindow;
 }
 
-function showWindow(window: BrowserWindow) {
+function showWindow({ window }: AppWindow) {
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
 }
 
 async function handleAuthCallbackUrl(url: string) {
-  const window = focusAppWindow();
+  const contents = focusAppWindow().activeTab.contents;
   const callback = parseDesktopAuthCallback(url);
   if (!callback.ok) {
     // The callback text comes from the URL, so keep it out of telemetry.
@@ -750,13 +1067,13 @@ async function handleAuthCallbackUrl(url: string) {
       throw new Error("Start signing in again from the desktop app");
     }
     await exchangeAuthCode(
-      window.webContents.session,
+      contents.session,
       callback.code,
       callback.state,
       proof.verifier,
     );
     if (pendingAuthProof === proof) pendingAuthProof = null;
-    await window.loadURL(consumePostAuthUrl()).catch(() => {});
+    await contents.loadURL(consumePostAuthUrl()).catch(() => {});
   } catch (error) {
     handledAuthStates.delete(callback.state);
     reportSignInError(error);
@@ -828,7 +1145,9 @@ function getStartAuthCallbackPath(options: unknown): string | null {
 
 async function openExternal(url: string) {
   if (!isAllowedExternalUrl(url)) return;
-  await shell.openExternal(url);
+  await shell.openExternal(
+    getDesktopAccountLinkingBrowserUrl(url, appOrigin) ?? url,
+  );
 }
 
 function reportSignInError(error: unknown) {
@@ -843,11 +1162,39 @@ function showSignInError(error: unknown) {
   );
 }
 
+function offerMenuBarSignIn(bundle: string) {
+  dialog
+    .showMessageBox({
+      type: "info",
+      message: "Connect Inbox Zero Menu Bar",
+      detail:
+        "Open the helper and sign in with Google or Microsoft to receive verification codes.",
+      buttons: ["Open Menu Bar Helper", "Later"],
+      cancelId: 1,
+    })
+    .then(async ({ response }) => {
+      if (response === 0 && (await shell.openPath(bundle))) {
+        reportMenuBarFailure("opening helper");
+      }
+    })
+    .catch(() => reportMenuBarFailure("offering helper sign-in"));
+}
+
+function reportMenuBarFailure(stage: string) {
+  const error = new Error(`Menu bar handoff failed while ${stage}`);
+  process.stderr.write(`${error.message}\n`);
+  captureDesktopError(error, { area: "sign-in" });
+}
+
 let desktopMailOwner: DesktopMailProcessOwner | undefined;
 
 function getDesktopMailOwner() {
   desktopMailOwner ??= createDesktopMailProcess();
   return desktopMailOwner;
+}
+
+function desktopMailClient() {
+  return `desktop/${app.getVersion()}`;
 }
 
 function desktopMailboxPath() {
@@ -859,6 +1206,7 @@ function createDesktopMailProcess() {
   return createDesktopMailProcessOwner({
     databasePath: desktopMailboxPath(),
     origin: appOrigin,
+    client: desktopMailClient(),
     fork: () =>
       utilityProcess.fork(
         path.join(import.meta.dirname, "mail-engine-child.js"),
@@ -872,6 +1220,12 @@ function createDesktopMailProcess() {
         .join("; ");
     },
     onNewMail: mailNotifier.notify,
+    onOpeningChange: (opening) => {
+      mailEngineOpening = opening;
+      for (const contents of mailEngineOpeningSubscribers) {
+        contents.send("desktop:mail-engine-opening", opening);
+      }
+    },
     onEngineError: (error) =>
       captureDesktopError(error, { area: "mail-engine" }),
   });
@@ -905,21 +1259,21 @@ function readMailboxBytes() {
   return bytes;
 }
 
-function installLocalMailSmoke(window: BrowserWindow) {
+function installLocalMailSmoke(contents: WebContents) {
   const deadline = setTimeout(() => {
     writeLocalMailSmoke({
-      url: window.isDestroyed() ? "" : window.webContents.getURL(),
+      url: contents.isDestroyed() ? "" : contents.getURL(),
       ready: false,
     });
     finishLocalMailSmoke(1);
   }, 20_000);
 
   const onFinish = () => {
-    if (window.isDestroyed()) return;
-    const url = window.webContents.getURL();
+    if (contents.isDestroyed()) return;
+    const url = contents.getURL();
     if (!url.startsWith("file:")) return;
-    window.webContents.off("did-finish-load", onFinish);
-    waitForLocalMailReady(window)
+    contents.off("did-finish-load", onFinish);
+    waitForLocalMailReady(contents)
       .then(async (ready) => {
         const engine = ready && (await isLocalMailEngineReady());
         clearTimeout(deadline);
@@ -932,14 +1286,14 @@ function installLocalMailSmoke(window: BrowserWindow) {
         finishLocalMailSmoke(1);
       });
   };
-  window.webContents.on("did-finish-load", onFinish);
+  contents.on("did-finish-load", onFinish);
 }
 
-async function waitForLocalMailReady(window: BrowserWindow) {
+async function waitForLocalMailReady(contents: WebContents) {
   for (let attempt = 0; attempt < 40; attempt++) {
-    if (window.isDestroyed()) return false;
+    if (contents.isDestroyed()) return false;
     const text = String(
-      await window.webContents
+      await contents
         .executeJavaScript('document.body ? document.body.innerText : ""')
         .catch(() => ""),
     );

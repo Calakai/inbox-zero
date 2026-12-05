@@ -12,6 +12,166 @@ import { createNodeSqliteDriver } from "./node-sqlite";
 import { createSqliteMailStore } from "./store";
 
 describe("engine bootstrap coverage", () => {
+  it("gives slow folders fair turns without timing out or refetching pages", async () => {
+    let now = 1000;
+    const requests: string[] = [];
+    const scopes: ScopeDescriptor[] = Array.from(
+      { length: 70 },
+      (_, index) => ({
+        id: `folder:${String(index).padStart(2, "0")}`,
+        kind: "folder",
+        folderId: String(index),
+      }),
+    );
+    const store = await createSqliteMailStore(createNodeSqliteDriver());
+    const account = {
+      accountId: "acc-1",
+      provider: "microsoft" as const,
+      generation: "g1",
+    };
+    await store.ensureAccount(account);
+    const source: MailboxSource = {
+      ...slowBootstrapSource({ onBootstrap() {}, onEnumerate() {}, scopes }),
+      async beginBootstrap({ scope }) {
+        return {
+          status: "ok",
+          value: {
+            bootstrapId: "boot",
+            enumerationToken: `${scope.id}/0`,
+            catchUpFrom: null,
+          },
+        };
+      },
+      async enumerate({ page, signal }) {
+        requests.push(page);
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(new Error("enumeration aborted"));
+          };
+          const timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, 5);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+        now += 3000;
+        const [scopeId = "", offset] = page.split("/");
+        const facts = {
+          bootstrapId: "boot",
+          scopeId,
+          changes: [],
+          requiredHydration: [],
+          bodies: [],
+        };
+        if (Number(offset) === 0) {
+          return {
+            status: "ok",
+            value: { ...facts, nextPage: `${scopeId}/20`, catchUpFrom: null },
+          };
+        }
+        return {
+          status: "ok",
+          value: {
+            ...facts,
+            nextPage: null,
+            catchUpFrom: {
+              streamId: scopeId,
+              generation: "g1",
+              checkpoint: "enumerated",
+            },
+          },
+        };
+      },
+    };
+    const createEngine = () =>
+      createMailEngine({
+        // Keep SQLite open while replacing the engine that owns the sync lane.
+        store: { ...store, async close() {} },
+        source,
+        executor: uncertainExecutor(),
+        runtime: createHostRuntime({ nowMs: () => now }),
+        syncLaneTimeoutMs: 100,
+      });
+    let engine = createEngine();
+    const failures: unknown[] = [];
+    try {
+      for (let run = 0; run < 70 && failures.length < 3; run += 1) {
+        try {
+          await engine.runUntil(now + 1000);
+        } catch (error) {
+          failures.push(error);
+        }
+        now += 1000;
+      }
+      const repeatedPages = requests.length - new Set(requests).size;
+      expect(
+        new Set(requests.map((page) => page.split("/")[0])).size,
+        `${failures.length} lane failures; ${repeatedPages} repeated pages`,
+      ).toBe(70);
+      expect(failures).toEqual([]);
+      expect(requests).toHaveLength(70);
+      await engine.close();
+      await store.ensureAccount(account);
+      engine = createEngine();
+      await engine.runUntil(now + 1000);
+      expect(requests[70]).toBe("folder:00/20");
+      for (let run = 1; run < 70; run += 1) {
+        await engine.runUntil(now + 1000);
+      }
+      expect(requests).toHaveLength(140);
+      expect(new Set(requests).size).toBe(requests.length);
+      const [state] = await store.readAccountSyncStates();
+      expect(state?.streams).toHaveLength(70);
+      expect(
+        state?.streams.every((stream) => stream.checkpoint === "enumerated"),
+      ).toBe(true);
+    } finally {
+      await engine.close();
+      await store.close();
+    }
+  });
+
+  it("keeps an unfinished initial bootstrap cursor across close and scope rediscovery", async () => {
+    let now = 1000;
+    const pages: string[] = [];
+    const store = await createSqliteMailStore(createNodeSqliteDriver());
+    const account = {
+      accountId: "acc-1",
+      provider: "microsoft" as const,
+      generation: "g1",
+    };
+    await store.ensureAccount(account);
+    const source = slowBootstrapSource({
+      onBootstrap() {},
+      onEnumerate(page) {
+        pages.push(page);
+        now += 3000;
+      },
+      pages: ["page-1", "page-2"],
+    });
+    const createEngine = () =>
+      createMailEngine({
+        // Keep SQLite open while replacing the engine that owns the sync lane.
+        store: { ...store, async close() {} },
+        source,
+        executor: uncertainExecutor(),
+        runtime: createHostRuntime({ nowMs: () => now }),
+      });
+    const first = createEngine();
+    await first.runUntil(now + 1000);
+    await first.close();
+    await store.ensureAccount(account);
+    const second = createEngine();
+    try {
+      await second.runUntil(now + 1000);
+      expect(pages).toEqual(["page-1", "page-2"]);
+    } finally {
+      await second.close();
+      await store.close();
+    }
+  });
+
   it("finishes enumeration after bootstrap overruns the runUntil slice", async () => {
     const onSyncPageCommitted = vi.fn();
     let now = 1000;
@@ -291,6 +451,157 @@ describe("engine bootstrap coverage", () => {
       folderId: "inbox-provider-id",
     });
     await engine.close();
+  });
+
+  it("honors a folder's retry delay across an engine restart", async () => {
+    let now = 1000;
+    const scopes: ScopeDescriptor[] = [
+      { id: "inbox", kind: "folder", folderId: "inbox" },
+      { id: "custom", kind: "folder", folderId: "custom" },
+    ];
+    const readStreams: string[] = [];
+    const store = await createSqliteMailStore(createNodeSqliteDriver());
+    await store.ensureAccount({
+      accountId: "acc-1",
+      provider: "microsoft",
+      generation: "g1",
+    });
+    const createEngine = () =>
+      createMailEngine({
+        store: { ...store, async close() {} },
+        source: {
+          ...slowBootstrapSource({
+            onBootstrap() {},
+            onEnumerate() {},
+            scopes,
+          }),
+          async readChanges({ position }) {
+            readStreams.push(position.streamId);
+            return {
+              status: "paused",
+              retryAfterMs: position.streamId === "custom" ? 10 * 60_000 : 0,
+              reason: "unavailable",
+            };
+          },
+        },
+        executor: uncertainExecutor(),
+        runtime: createHostRuntime({ nowMs: () => now }),
+      });
+    let engine = createEngine();
+    try {
+      await engine.runUntil(now + 1000);
+      now += 61_000;
+      await engine.runUntil(now + 1000);
+      expect(readStreams).toEqual(["custom", "inbox"]);
+      const retryAtMs = now + 10 * 60_000;
+
+      const position = {
+        streamId: "custom",
+        generation: "g1",
+        checkpoint: "enumerated",
+      };
+      const unchangedPage = await store.applySyncPage({
+        ownerId: "owner",
+        page: {
+          session: { accountId: "acc-1", generation: "g1" },
+          requestId: "late-newest-page",
+          from: position,
+          to: position,
+          changes: [],
+          requiredHydration: [],
+          roundComplete: false,
+        },
+      });
+      expect(unchangedPage.status).toBe("committed");
+
+      await engine.close();
+      engine = createEngine();
+      now = retryAtMs - 1;
+      await engine.requestSync(["acc-1"]);
+      await engine.runUntil(now + 1000);
+      expect(readStreams).toEqual(["custom", "inbox", "inbox"]);
+
+      now = retryAtMs;
+      await engine.requestSync(["acc-1"]);
+      await engine.runUntil(now + 1000);
+      expect(readStreams).toEqual([
+        "custom",
+        "inbox",
+        "inbox",
+        "custom",
+        "inbox",
+      ]);
+    } finally {
+      await engine.close();
+      await store.close();
+    }
+  });
+
+  it("commits the remaining batch pages when a retry deadline write fails", async () => {
+    let now = 1000;
+    const store = await createSqliteMailStore(createNodeSqliteDriver());
+    await store.ensureAccount({
+      accountId: "acc-1",
+      provider: "microsoft",
+      generation: "g1",
+    });
+    const failure = new Error("Retry deadline write failed");
+    const deferSyncStream = vi
+      .fn(store.deferSyncStream)
+      .mockRejectedValueOnce(failure);
+    const engine = createMailEngine({
+      store: { ...store, deferSyncStream },
+      source: {
+        ...slowBootstrapSource({
+          onBootstrap() {},
+          onEnumerate() {},
+          scopes: [
+            { id: "custom", kind: "folder", folderId: "custom" },
+            { id: "inbox", kind: "folder", folderId: "inbox" },
+          ],
+        }),
+        async readChangesBatch({ reads, session }) {
+          return reads.map(({ position, requestId }) => {
+            if (position.streamId === "custom") {
+              return {
+                status: "paused",
+                retryAfterMs: 10 * 60_000,
+                reason: "unavailable",
+              };
+            }
+            return {
+              status: "page",
+              page: {
+                session,
+                requestId,
+                from: position,
+                to: { ...position, checkpoint: "inbox-advanced" },
+                changes: [],
+                requiredHydration: [],
+                roundComplete: true,
+              },
+            };
+          });
+        },
+      },
+      executor: uncertainExecutor(),
+      runtime: createHostRuntime({ nowMs: () => now }),
+    });
+    try {
+      await engine.runUntil(now + 1000);
+      now += 61_000;
+      await expect(engine.runUntil(now + 1000)).rejects.toThrow(failure);
+      const [account] = await store.readAccountSyncStates();
+      expect(
+        account?.streams.find((stream) => stream.streamId === "inbox")
+          ?.checkpoint,
+      ).toBe("inbox-advanced");
+
+      await engine.runUntil(now + 1000);
+      expect(deferSyncStream).toHaveBeenCalledTimes(2);
+    } finally {
+      await engine.close();
+    }
   });
 
   it("starts every discovered folder in one pass after the time budget runs out", async () => {

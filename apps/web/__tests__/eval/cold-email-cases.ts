@@ -450,6 +450,30 @@ Ines`,
     }),
   },
   {
+    name: "first-time buyer asking for help completing enrollment",
+    category: "prospect",
+    expected: false,
+    email: getEmail({
+      from: "Mira Chen <mira@outside.example>",
+      subject: "Joining the design workshop",
+      content:
+        "Hi, I found your workshop through a friend's post and would like to enroll. The checkout won't accept my card for the 600 euro registration. Could you send an invoice or another way to pay? I haven't attended one of your sessions before.",
+      date,
+    }),
+  },
+  {
+    name: "first-time buyer inquiry in Spanish",
+    category: "prospect",
+    expected: false,
+    email: getEmail({
+      from: "Lucia Perez <lucia@outside.example>",
+      subject: "Inscripción al taller",
+      content:
+        "Hola, encontré su taller de fotografía y quiero reservar dos plazas. No consigo completar el pago en la web. ¿Me podrían indicar otra forma de pagar? Sería nuestra primera vez asistiendo.",
+      date,
+    }),
+  },
+  {
     name: "investor asking to learn more",
     category: "investor",
     expected: false,
@@ -459,6 +483,20 @@ Ines`,
       content: `Hi,
 
 I'm a partner at FundCo. We've been tracking the email productivity space and Acme keeps coming up. Would you be open to a call to walk us through what you're building and where you are on fundraising? No agenda beyond learning more.`,
+      date,
+    }),
+  },
+  {
+    // The investment was agreed off email, so this is the first email between them.
+    name: "founder chasing a SAFE wire the user agreed to",
+    category: "existing deal",
+    expected: false,
+    email: getEmail({
+      from: "Jonas Whitfield <jonas@northpine.example>",
+      subject: "Re: Northpine SAFE",
+      content: `hi! hope all is well. Just checking on the $5k wire for the SAFE, we haven't seen it come in yet. Do you know when it'll go out? If it's already on the way, ignore this. Here's the payment link again if that's simpler: https://pay.northpine.example/safe
+
+Jonas`,
       date,
     }),
   },

@@ -7,6 +7,7 @@ import { getResponseTimeStats } from "@/utils/stats/response-time/controller";
 import { toRuleWriteInput } from "@/app/api/v1/rules/request";
 import { apiRuleSelect, serializeRule } from "@/app/api/v1/rules/serializers";
 import { ruleRequestBodySchema } from "@/app/api/v1/rules/validation";
+import { env } from "@/env";
 import { BRAND_NAME } from "@/utils/branding";
 import { createEmailProvider } from "@/utils/email/provider";
 import { SafeError } from "@/utils/error";
@@ -106,8 +107,9 @@ export async function handleMcpServerRequest(
   const server = new McpServer(
     { name: `${BRAND_NAME} MCP`, version: "1.0.0" },
     {
-      instructions:
-        "Use list_email_accounts when targeting a specific inbox. Search and read tools return mail; create_draft saves a mailbox draft and never sends; update_thread archives or marks threads; move_thread files a thread into a custom Outlook folder; label_thread adds or removes a label; list_folders, archive_folder, move_folder_to_inbox and delete_folder manage Outlook folders; mark_read marks a whole Outlook folder or one sender's mail read; run_rules runs the user's rules on one email. Rule and stats tools accept emailAccountId or emailAddress and default to the first linked account.",
+      instructions: env.MCP_MAILBOX_TOOLS_ENABLED
+        ? "Use list_email_accounts when targeting a specific inbox. Search and read tools return mail; create_draft saves a mailbox draft and never sends; update_thread archives or marks threads; move_thread files a thread into a custom Outlook folder; label_thread adds or removes a label; list_folders, archive_folder, move_folder_to_inbox and delete_folder manage Outlook folders; mark_read marks a whole Outlook folder or one sender's mail read; run_rules runs the user's rules on one email. Rule and stats tools accept emailAccountId or emailAddress and default to the first linked account."
+        : "Use list_email_accounts when targeting a specific inbox. Rule and stats tools accept emailAccountId or emailAddress and default to the first linked account.",
     },
   );
 
@@ -174,280 +176,293 @@ export async function handleMcpServerRequest(
     })),
   );
 
-  server.registerTool(
-    "search_inbox",
-    {
-      title: "Search inbox",
-      description:
-        "Search one inbox, or one Outlook folder by folder name or folderId, and return message metadata and snippets, as many as maxResults allows. When hasMore is true there are more: follow nextPage. Does not return full message bodies, send email, or change mail. Results may carry amounts (currency amounts as written in the email) and dueDate (a stated due or payment date, as written); each is left out when the email states none.",
-      inputSchema: searchInboxInputShape,
-      annotations: { ...mailboxReadAnnotations, title: "Search inbox" },
-    },
-    runTool("search_inbox", "mcp:read", async (args) =>
-      searchInboxForMcp({
-        userId,
-        query: typeof args.query === "string" ? args.query : undefined,
-        folderId: typeof args.folderId === "string" ? args.folderId : undefined,
-        maxResults:
-          typeof args.maxResults === "number" ? args.maxResults : undefined,
-        pageToken:
-          typeof args.pageToken === "string" ? args.pageToken : undefined,
-        emailAccountId:
-          typeof args.emailAccountId === "string"
-            ? args.emailAccountId
-            : undefined,
-        emailAddress:
-          typeof args.emailAddress === "string" ? args.emailAddress : undefined,
-        logger: toolLogger,
-      }),
-    ),
-  );
+  if (env.MCP_MAILBOX_TOOLS_ENABLED) {
+    server.registerTool(
+      "search_inbox",
+      {
+        title: "Search inbox",
+        description:
+          "Search one inbox, or one Outlook folder by folder name or folderId, and return message metadata and snippets, as many as maxResults allows. When hasMore is true there are more: follow nextPage. Does not return full message bodies, send email, or change mail. Results may carry amounts (currency amounts as written in the email) and dueDate (a stated due or payment date, as written); each is left out when the email states none.",
+        inputSchema: searchInboxInputShape,
+        annotations: { ...mailboxReadAnnotations, title: "Search inbox" },
+      },
+      runTool("search_inbox", "mcp:read", async (args) =>
+        searchInboxForMcp({
+          userId,
+          query: typeof args.query === "string" ? args.query : undefined,
+          folderId:
+            typeof args.folderId === "string" ? args.folderId : undefined,
+          maxResults:
+            typeof args.maxResults === "number" ? args.maxResults : undefined,
+          pageToken:
+            typeof args.pageToken === "string" ? args.pageToken : undefined,
+          emailAccountId:
+            typeof args.emailAccountId === "string"
+              ? args.emailAccountId
+              : undefined,
+          emailAddress:
+            typeof args.emailAddress === "string"
+              ? args.emailAddress
+              : undefined,
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "read_thread",
-    {
-      title: "Read thread",
-      description:
-        "Read messages from one inbox thread by thread ID. Returns plain-text bodies truncated per message.",
-      inputSchema: readThreadInputShape,
-      annotations: { ...mailboxReadAnnotations, title: "Read thread" },
-    },
-    runTool("read_thread", "mcp:read", async (args) =>
-      readThreadForMcp({
-        userId,
-        threadId: String(args.threadId),
-        maxMessages:
-          typeof args.maxMessages === "number" ? args.maxMessages : undefined,
-        emailAccountId:
-          typeof args.emailAccountId === "string"
-            ? args.emailAccountId
-            : undefined,
-        emailAddress:
-          typeof args.emailAddress === "string" ? args.emailAddress : undefined,
-        logger: toolLogger,
-      }),
-    ),
-  );
+    server.registerTool(
+      "read_thread",
+      {
+        title: "Read thread",
+        description:
+          "Read messages from one inbox thread by thread ID. Returns plain-text bodies truncated per message.",
+        inputSchema: readThreadInputShape,
+        annotations: { ...mailboxReadAnnotations, title: "Read thread" },
+      },
+      runTool("read_thread", "mcp:read", async (args) =>
+        readThreadForMcp({
+          userId,
+          threadId: String(args.threadId),
+          maxMessages:
+            typeof args.maxMessages === "number" ? args.maxMessages : undefined,
+          emailAccountId:
+            typeof args.emailAccountId === "string"
+              ? args.emailAccountId
+              : undefined,
+          emailAddress:
+            typeof args.emailAddress === "string"
+              ? args.emailAddress
+              : undefined,
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "create_draft",
-    {
-      title: "Create draft",
-      description:
-        "Create a mailbox draft with a recipient, subject, and body. Pass replyToMessageId to draft a reply inside an existing thread. Saves the draft for review without sending email.",
-      inputSchema: createDraftInputShape,
-      annotations: { ...mailboxWriteAnnotations, title: "Create draft" },
-    },
-    runWriteTool("create_draft", "Create draft", async (args) =>
-      createDraftForMcp({
-        userId,
-        to: String(args.to),
-        subject: String(args.subject),
-        body: String(args.body),
-        replyToMessageId:
-          typeof args.replyToMessageId === "string"
-            ? args.replyToMessageId
-            : undefined,
-        emailAccountId:
-          typeof args.emailAccountId === "string"
-            ? args.emailAccountId
-            : undefined,
-        emailAddress:
-          typeof args.emailAddress === "string" ? args.emailAddress : undefined,
-        logger: toolLogger,
-      }),
-    ),
-  );
+    server.registerTool(
+      "create_draft",
+      {
+        title: "Create draft",
+        description:
+          "Create a mailbox draft with a recipient, subject, and body. Pass replyToMessageId to draft a reply inside an existing thread. Saves the draft for review without sending email.",
+        inputSchema: createDraftInputShape,
+        annotations: { ...mailboxWriteAnnotations, title: "Create draft" },
+      },
+      runWriteTool("create_draft", "Create draft", async (args) =>
+        createDraftForMcp({
+          userId,
+          to: String(args.to),
+          subject: String(args.subject),
+          body: String(args.body),
+          replyToMessageId:
+            typeof args.replyToMessageId === "string"
+              ? args.replyToMessageId
+              : undefined,
+          emailAccountId:
+            typeof args.emailAccountId === "string"
+              ? args.emailAccountId
+              : undefined,
+          emailAddress:
+            typeof args.emailAddress === "string"
+              ? args.emailAddress
+              : undefined,
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "update_thread",
-    {
-      title: "Update thread",
-      description:
-        "Archive, unarchive, trash, mark read or mark unread one inbox thread by thread ID. Archiving only moves the thread out of the inbox and can be undone with unarchive. Trash moves it to Deleted Items or Trash, where it can still be restored; no tool permanently deletes mail or empties the trash. Nothing is sent.",
-      inputSchema: updateThreadInputShape,
-      annotations: { ...mailboxWriteAnnotations, title: "Update thread" },
-    },
-    runWriteTool("update_thread", "Update thread", async (args) =>
-      updateThreadForMcp({
-        userId,
-        threadId: String(args.threadId),
-        action: args.action as
-          | "archive"
-          | "unarchive"
-          | "trash"
-          | "mark_read"
-          | "mark_unread",
-        ...accountSelector(args),
-        logger: toolLogger,
-      }),
-    ),
-  );
+    server.registerTool(
+      "update_thread",
+      {
+        title: "Update thread",
+        description:
+          "Archive, unarchive, trash, mark read or mark unread one inbox thread by thread ID. Archiving only moves the thread out of the inbox and can be undone with unarchive. Trash moves it to Deleted Items or Trash, where it can still be restored; no tool permanently deletes mail or empties the trash. Nothing is sent.",
+        inputSchema: updateThreadInputShape,
+        annotations: { ...mailboxWriteAnnotations, title: "Update thread" },
+      },
+      runWriteTool("update_thread", "Update thread", async (args) =>
+        updateThreadForMcp({
+          userId,
+          threadId: String(args.threadId),
+          action: args.action as
+            | "archive"
+            | "unarchive"
+            | "trash"
+            | "mark_read"
+            | "mark_unread",
+          ...accountSelector(args),
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "label_thread",
-    {
-      title: "Label thread",
-      description:
-        "Add or remove an existing label (an Outlook category or Gmail label) on every message in one thread. It never creates or deletes labels; an unknown name fails and lists the existing labels.",
-      inputSchema: labelThreadInputShape,
-      annotations: { ...mailboxWriteAnnotations, title: "Label thread" },
-    },
-    runWriteTool("label_thread", "Label thread", async (args) =>
-      labelThreadForMcp({
-        userId,
-        threadId: String(args.threadId),
-        labelName: String(args.labelName),
-        remove: args.remove === true,
-        ...accountSelector(args),
-        logger: toolLogger,
-      }),
-    ),
-  );
+    server.registerTool(
+      "label_thread",
+      {
+        title: "Label thread",
+        description:
+          "Add or remove an existing label (an Outlook category or Gmail label) on every message in one thread. It never creates or deletes labels; an unknown name fails and lists the existing labels.",
+        inputSchema: labelThreadInputShape,
+        annotations: { ...mailboxWriteAnnotations, title: "Label thread" },
+      },
+      runWriteTool("label_thread", "Label thread", async (args) =>
+        labelThreadForMcp({
+          userId,
+          threadId: String(args.threadId),
+          labelName: String(args.labelName),
+          remove: args.remove === true,
+          ...accountSelector(args),
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "move_thread",
-    {
-      title: "Move thread",
-      description:
-        "Move one thread into one of the user's own Outlook folders (not Inbox, Archive or Deleted Items; use update_thread for those), by thread ID and a folder name or folderId from list_folders. Moving it out of the inbox is how a thread is filed; it can be moved back with update_thread unarchive. An unknown or ambiguous folder name fails and lists close matches; folders are never created. Outlook only; Gmail has labels, use label_thread. Nothing is deleted or sent.",
-      inputSchema: moveThreadInputShape,
-      annotations: { ...mailboxWriteAnnotations, title: "Move thread" },
-    },
-    runWriteTool("move_thread", "Move thread", async (args) =>
-      moveThreadForMcp({
-        userId,
-        threadId: String(args.threadId),
-        folderId: String(args.folderId),
-        ...accountSelector(args),
-        logger: toolLogger,
-      }),
-    ),
-  );
+    server.registerTool(
+      "move_thread",
+      {
+        title: "Move thread",
+        description:
+          "Move one thread into one of the user's own Outlook folders (not Inbox, Archive or Deleted Items; use update_thread for those), by thread ID and a folder name or folderId from list_folders. Moving it out of the inbox is how a thread is filed; it can be moved back with update_thread unarchive. An unknown or ambiguous folder name fails and lists close matches; folders are never created. Outlook only; Gmail has labels, use label_thread. Nothing is deleted or sent.",
+        inputSchema: moveThreadInputShape,
+        annotations: { ...mailboxWriteAnnotations, title: "Move thread" },
+      },
+      runWriteTool("move_thread", "Move thread", async (args) =>
+        moveThreadForMcp({
+          userId,
+          threadId: String(args.threadId),
+          folderId: String(args.folderId),
+          ...accountSelector(args),
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "list_folders",
-    {
-      title: "List folders",
-      description:
-        "List the Outlook account's mail folders with their path, email count, unread count and subfolder count. Other folder tools accept a folder's name or path from here as well as its folderId. canDelete marks the folders delete_folder will accept; when false, deleteBlockedReason says why. Outlook only; Gmail has labels instead of folders.",
-      inputSchema: listFoldersInputShape,
-      annotations: { ...mailboxReadAnnotations, title: "List folders" },
-    },
-    runTool("list_folders", "mcp:read", async (args) =>
-      listFoldersForMcp({
-        userId,
-        ...accountSelector(args),
-        logger: toolLogger,
-      }),
-    ),
-  );
+    server.registerTool(
+      "list_folders",
+      {
+        title: "List folders",
+        description:
+          "List the Outlook account's mail folders with their path, email count, unread count and subfolder count. Other folder tools accept a folder's name or path from here as well as its folderId. canDelete marks the folders delete_folder will accept; when false, deleteBlockedReason says why. Outlook only; Gmail has labels instead of folders.",
+        inputSchema: listFoldersInputShape,
+        annotations: { ...mailboxReadAnnotations, title: "List folders" },
+      },
+      runTool("list_folders", "mcp:read", async (args) =>
+        listFoldersForMcp({
+          userId,
+          ...accountSelector(args),
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "archive_folder",
-    {
-      title: "Archive folder",
-      description:
-        "Move every email in one Outlook folder to Archive in a single call, by folder name or folderId from list_folders. Nothing is deleted and the folder stays; use this to empty a folder before delete_folder. Refuses system folders. Returns how many emails moved and how many failed.",
-      inputSchema: archiveFolderInputShape,
-      annotations: { ...mailboxWriteAnnotations, title: "Archive folder" },
-    },
-    runWriteTool("archive_folder", "Archive folder", async (args) =>
-      archiveFolderForMcp({
-        userId,
-        folderId: String(args.folderId),
-        ...accountSelector(args),
-        logger: toolLogger,
-      }),
-    ),
-  );
+    server.registerTool(
+      "archive_folder",
+      {
+        title: "Archive folder",
+        description:
+          "Move every email in one Outlook folder to Archive in a single call, by folder name or folderId from list_folders. Nothing is deleted and the folder stays; use this to empty a folder before delete_folder. Refuses system folders. Returns how many emails moved and how many failed.",
+        inputSchema: archiveFolderInputShape,
+        annotations: { ...mailboxWriteAnnotations, title: "Archive folder" },
+      },
+      runWriteTool("archive_folder", "Archive folder", async (args) =>
+        archiveFolderForMcp({
+          userId,
+          folderId: String(args.folderId),
+          ...accountSelector(args),
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "mark_read",
-    {
-      title: "Mark read",
-      description:
-        "Mark every email in one Outlook folder (by name; Inbox allowed) or from one sender read in a single call; read: false marks them unread. Never moves or deletes mail. Use this instead of update_thread per thread when the user asks to mark a folder or a sender's mail read. Returns how many changed, how many failed and whether more are left (call again if moreLeft is true).",
-      inputSchema: markReadInputShape,
-      annotations: { ...mailboxWriteAnnotations, title: "Mark read" },
-    },
-    runWriteTool("mark_read", "Mark read", async (args) =>
-      markReadForMcp({
-        userId,
-        folderId: typeof args.folderId === "string" ? args.folderId : undefined,
-        sender: typeof args.sender === "string" ? args.sender : undefined,
-        read: args.read !== false,
-        ...accountSelector(args),
-        logger: toolLogger,
-      }),
-    ),
-  );
+    server.registerTool(
+      "mark_read",
+      {
+        title: "Mark read",
+        description:
+          "Mark every email in one Outlook folder (by name; Inbox allowed) or from one sender read in a single call; read: false marks them unread. Never moves or deletes mail. Use this instead of update_thread per thread when the user asks to mark a folder or a sender's mail read. Returns how many changed, how many failed and whether more are left (call again if moreLeft is true).",
+        inputSchema: markReadInputShape,
+        annotations: { ...mailboxWriteAnnotations, title: "Mark read" },
+      },
+      runWriteTool("mark_read", "Mark read", async (args) =>
+        markReadForMcp({
+          userId,
+          folderId:
+            typeof args.folderId === "string" ? args.folderId : undefined,
+          sender: typeof args.sender === "string" ? args.sender : undefined,
+          read: args.read !== false,
+          ...accountSelector(args),
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "move_folder_to_inbox",
-    {
-      title: "Move folder to inbox",
-      description:
-        "Move every email in one Outlook folder back to the Inbox in a single call, by folder name or folderId from list_folders. Nothing is deleted and the folder stays; once it is empty, delete_folder can remove it. Refuses system folders. Returns how many emails moved and how many failed.",
-      inputSchema: moveFolderToInboxInputShape,
-      annotations: {
-        ...mailboxWriteAnnotations,
+    server.registerTool(
+      "move_folder_to_inbox",
+      {
         title: "Move folder to inbox",
+        description:
+          "Move every email in one Outlook folder back to the Inbox in a single call, by folder name or folderId from list_folders. Nothing is deleted and the folder stays; once it is empty, delete_folder can remove it. Refuses system folders. Returns how many emails moved and how many failed.",
+        inputSchema: moveFolderToInboxInputShape,
+        annotations: {
+          ...mailboxWriteAnnotations,
+          title: "Move folder to inbox",
+        },
       },
-    },
-    runWriteTool("move_folder_to_inbox", "Move folder to inbox", async (args) =>
-      moveFolderToInboxForMcp({
-        userId,
-        folderId: String(args.folderId),
-        ...accountSelector(args),
-        logger: toolLogger,
-      }),
-    ),
-  );
+      runWriteTool(
+        "move_folder_to_inbox",
+        "Move folder to inbox",
+        async (args) =>
+          moveFolderToInboxForMcp({
+            userId,
+            folderId: String(args.folderId),
+            ...accountSelector(args),
+            logger: toolLogger,
+          }),
+      ),
+    );
 
-  server.registerTool(
-    "delete_folder",
-    {
-      title: "Delete folder",
-      description:
-        "Delete one empty Outlook mail folder by folder name or folderId from list_folders. Refuses system folders (Inbox, Sent, Drafts, Archive, Deleted Items, Junk) and any folder that still holds email or subfolders; empty it first with archive_folder or move_folder_to_inbox. At most 2 folders can be deleted every 10 minutes, so delete only the folders the user named. A folder that held email or subfolders in the last day (listed, searched, emptied, or its subfolder deleted) is refused unless the user has said yes and you pass userConfirmed: true.",
-      inputSchema: deleteFolderInputShape,
-      annotations: {
-        ...mailboxWriteAnnotations,
-        destructiveHint: true,
+    server.registerTool(
+      "delete_folder",
+      {
         title: "Delete folder",
+        description:
+          "Delete one empty Outlook mail folder by folder name or folderId from list_folders. Refuses system folders (Inbox, Sent, Drafts, Archive, Deleted Items, Junk) and any folder that still holds email or subfolders; empty it first with archive_folder or move_folder_to_inbox. At most 2 folders can be deleted every 10 minutes, so delete only the folders the user named. A folder that held email or subfolders in the last day (listed, searched, emptied, or its subfolder deleted) is refused unless the user has said yes and you pass userConfirmed: true.",
+        inputSchema: deleteFolderInputShape,
+        annotations: {
+          ...mailboxWriteAnnotations,
+          destructiveHint: true,
+          title: "Delete folder",
+        },
       },
-    },
-    runWriteTool("delete_folder", "Delete folder", async (args) =>
-      deleteFolderForMcp({
-        userId,
-        folderId: String(args.folderId),
-        userConfirmed: args.userConfirmed === true,
-        ...accountSelector(args),
-        logger: toolLogger,
-      }),
-    ),
-  );
+      runWriteTool("delete_folder", "Delete folder", async (args) =>
+        deleteFolderForMcp({
+          userId,
+          folderId: String(args.folderId),
+          userConfirmed: args.userConfirmed === true,
+          ...accountSelector(args),
+          logger: toolLogger,
+        }),
+      ),
+    );
 
-  server.registerTool(
-    "run_rules",
-    {
-      title: "Run rules",
-      description:
-        "Run the user's enabled rules on one email by message ID and report which rule matches, why, and its actions. apply=false is a preview and changes nothing. apply=true runs the matched rule's actions (for example labelling, archiving or drafting), the same as when new mail arrives; an email that was already processed returns its earlier result instead of running again. Prefer apply=false unless the user asked to apply the rules.",
-      inputSchema: runRulesInputShape,
-      annotations: { ...ruleWriteAnnotations, title: "Run rules" },
-    },
-    runWriteTool("run_rules", "Run rules", async (args) =>
-      runRulesForMcp({
-        userId,
-        messageId: String(args.messageId),
-        apply: args.apply === true,
-        ...accountSelector(args),
-        logger: toolLogger,
-      }),
-    ),
-  );
+    server.registerTool(
+      "run_rules",
+      {
+        title: "Run rules",
+        description:
+          "Run the user's enabled rules on one email by message ID and report which rule matches, why, and its actions. apply=false is a preview and changes nothing. apply=true runs the matched rule's actions (for example labelling, archiving or drafting), the same as when new mail arrives; an email that was already processed returns its earlier result instead of running again, except that actions which failed are retried. Prefer apply=false unless the user asked to apply the rules.",
+        inputSchema: runRulesInputShape,
+        annotations: { ...ruleWriteAnnotations, title: "Run rules" },
+      },
+      runWriteTool("run_rules", "Run rules", async (args) =>
+        runRulesForMcp({
+          userId,
+          messageId: String(args.messageId),
+          apply: args.apply === true,
+          ...accountSelector(args),
+          logger: toolLogger,
+        }),
+      ),
+    );
+  }
 
   server.registerTool(
     "list_rules",
