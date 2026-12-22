@@ -433,7 +433,10 @@ export async function archiveThread({
       logger,
     });
   } catch (error) {
-    if (error instanceof OutlookThreadPaginationError) throw error;
+    // The fallback sees only part of the mailbox, so it cannot promise a whole
+    // thread moved.
+    if (error instanceof OutlookThreadPaginationError || requireAll)
+      throw error;
     return archiveThreadWithFallback({
       client,
       threadId,
@@ -443,7 +446,6 @@ export async function archiveThread({
       logger,
       filterError: error,
       requireChange,
-      requireAll,
     });
   }
   if (requireChange && messages.length === 0)
@@ -796,7 +798,6 @@ async function archiveThreadWithFallback({
   logger,
   filterError,
   requireChange,
-  requireAll,
 }: {
   client: OutlookClient;
   threadId: string;
@@ -806,7 +807,6 @@ async function archiveThreadWithFallback({
   logger: Logger;
   filterError: unknown;
   requireChange: boolean;
-  requireAll: boolean;
 }) {
   logger.warn("Filter failed, trying alternative approach", {
     threadId,
@@ -830,7 +830,6 @@ async function archiveThreadWithFallback({
       noMessagesMessage:
         "No messages found for conversationId, skipping folder move",
       throwIfAllFail: requireChange,
-      throwIfAnyFail: requireAll,
     });
     if (requireChange && found === 0) throw new OutlookThreadNotFoundError();
 

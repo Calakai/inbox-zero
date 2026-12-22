@@ -180,7 +180,6 @@ export async function processThreadMessagesFallback({
   messageHandler,
   noMessagesMessage,
   throwIfAllFail = false,
-  throwIfAnyFail = false,
 }: {
   client: OutlookClient;
   threadId: string;
@@ -188,7 +187,6 @@ export async function processThreadMessagesFallback({
   messageHandler: (messageId: string) => Promise<unknown>;
   noMessagesMessage: string;
   throwIfAllFail?: boolean;
-  throwIfAnyFail?: boolean;
 }) {
   const messages = await client
     .getClient()
@@ -210,7 +208,6 @@ export async function processThreadMessagesFallback({
       failureMessage: "Failed to process message in thread fallback",
       continueOnError: true,
       throwIfAllFail,
-      throwIfAnyFail,
     });
   } else {
     logger.warn(noMessagesMessage, { threadId });
