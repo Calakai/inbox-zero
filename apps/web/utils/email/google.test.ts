@@ -284,6 +284,33 @@ describe("GmailProvider.bulkArchiveFromSenders", () => {
   });
 });
 
+describe("GmailProvider.archiveThread on a thread that is gone", () => {
+  const gone = () =>
+    new GmailProvider({
+      users: {
+        threads: {
+          modify: vi
+            .fn()
+            .mockRejectedValue(new Error("Requested entity was not found.")),
+        },
+      },
+    } as unknown as gmail_v1.Gmail);
+
+  it("fails when the caller reports the change back", async () => {
+    await expect(
+      gone().archiveThread("wrong", "owner@example.com", {
+        requireChange: true,
+      }),
+    ).rejects.toThrow("nothing was changed");
+  });
+
+  it("stays quiet for callers that treat a gone thread as done", async () => {
+    await expect(
+      gone().archiveThread("wrong", "owner@example.com"),
+    ).resolves.toBeUndefined();
+  });
+});
+
 describe("GmailProvider snapshot mutations", () => {
   it("adds an archive label in the same Gmail batch modification", async () => {
     const batchModify = vi.fn().mockResolvedValue({ data: {} });

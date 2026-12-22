@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { vi } from "vitest";
 import { getMockMessage } from "@/__tests__/helpers";
+import type { OutlookFolder } from "@/utils/outlook/folders";
 import { createRateLimitKey } from "@/utils/rate-limit";
 import { redis } from "@/utils/redis";
 import type { ParsedMessage } from "@/utils/types";
@@ -55,4 +56,16 @@ export function useRedisMap() {
     store.set(key, value);
     return "OK";
   });
+}
+
+export function folder(overrides: Partial<OutlookFolder> = {}): OutlookFolder {
+  return {
+    id: "folder",
+    displayName: "Folder",
+    childFolders: [],
+    childFolderCount: 0,
+    totalItemCount: 0,
+    unreadItemCount: 0,
+    ...overrides,
+  };
 }

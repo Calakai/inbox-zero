@@ -122,7 +122,9 @@ import type {
   EmailLabelUpdate,
   GetThreadOptions,
   DraftAttachmentUploadStart,
+  ThreadChangeOptions,
 } from "@/utils/email/types";
+import { SafeError } from "@/utils/error";
 import type { DraftAttachmentMetadata } from "@/utils/actions/draft-attachments.validation";
 import {
   buildGmailDraftUploadTemplate,
@@ -411,13 +413,21 @@ export class GmailProvider implements EmailProvider {
     }));
   }
 
-  async archiveThread(threadId: string, ownerEmail: string): Promise<void> {
-    await archiveThread({
+  async archiveThread(
+    threadId: string,
+    ownerEmail: string,
+    options?: ThreadChangeOptions,
+  ): Promise<void> {
+    const result = await archiveThread({
       gmail: this.client,
       threadId,
       ownerEmail,
       actionSource: "automation",
     });
+    // The helper returns a 404 instead of failing, which would report a wrong
+    // thread ID as archived.
+    if (options?.requireChange && result?.status === 404)
+      throw new SafeError("Conversation not found; nothing was changed.");
   }
 
   async archiveThreadWithLabel(

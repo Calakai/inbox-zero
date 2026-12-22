@@ -1,6 +1,8 @@
 // One sentence per write tool, built only from the counts and names the tool
 // actually got back, so a model that repeats it cannot claim more than happened.
 
+const FAILED_IDS_NAMED = 3;
+
 export function emails(n: number) {
   return count(n, "email");
 }
@@ -110,8 +112,55 @@ export function updateThreadSummary({
   }
 }
 
+export function updateThreadsSummary({
+  action,
+  trashFolder,
+  total,
+  failedThreadIds,
+}: {
+  action: "archive" | "unarchive" | "trash" | "mark_read" | "mark_unread";
+  trashFolder: "Deleted Items" | "Trash";
+  total: number;
+  failedThreadIds: string[];
+}) {
+  const phrases = {
+    archive: { past: "Archived", after: "", note: "unarchive moves them back" },
+    unarchive: {
+      past: "Unarchived",
+      after: "",
+      note: "anything of theirs in Archive is back in the Inbox",
+    },
+    trash: {
+      past: "Moved",
+      after: ` to ${trashFolder}`,
+      note: "they can be restored",
+    },
+    mark_read: { past: "Marked", after: " read", note: "" },
+    mark_unread: { past: "Marked", after: " unread", note: "" },
+  }[action];
+  return threadsSummary({ ...phrases, total, failedThreadIds });
+}
+
 export function moveThreadSummary({ path }: { path: string }) {
   return `Moved 1 conversation to "${path}"; move it back with update_thread unarchive or move_thread.`;
+}
+
+export function moveThreadsSummary({
+  path,
+  total,
+  failedThreadIds,
+}: {
+  path: string;
+  total: number;
+  failedThreadIds: string[];
+}) {
+  return threadsSummary({
+    past: "Moved",
+    after: ` to "${path}"`,
+    note: "move them back with update_thread unarchive or move_thread",
+    total,
+    failedThreadIds,
+  });
 }
 
 export function labelThreadSummary({
@@ -128,6 +177,29 @@ export function labelThreadSummary({
   if (messages === 0)
     return `Added nothing: the conversation has no messages, so the label "${labelName}" was not added.`;
   return `Added the label "${labelName}" to ${count(messages, "message")} in 1 conversation.`;
+}
+
+export function labelThreadsSummary({
+  labelName,
+  removed,
+  total,
+  messages,
+  failedThreadIds,
+}: {
+  labelName: string;
+  removed: boolean;
+  total: number;
+  messages: number;
+  failedThreadIds: string[];
+}) {
+  const done = total - failedThreadIds.length;
+  if (done === 0)
+    return `${removed ? "Removed" : "Added"} nothing: ${allThreads(total)} could not be changed${listFailed(failedThreadIds)}.`;
+  const threads = outOf(done, total);
+  const sentence = removed
+    ? `The label "${labelName}" is no longer on ${threads}`
+    : `Added the label "${labelName}" to ${count(messages, "message")} in ${threads}`;
+  return `${sentence}${failedClause(failedThreadIds)}.`;
 }
 
 export function createDraftSummary({
@@ -306,6 +378,50 @@ const ACTION_PHRASES: Record<string, string> = {
   NOTIFY_SENDER: "notify the sender",
   INTEGRATION: "run an integration",
 };
+
+function threadsSummary({
+  past,
+  after,
+  note,
+  total,
+  failedThreadIds,
+}: {
+  past: string;
+  after: string;
+  note: string;
+  total: number;
+  failedThreadIds: string[];
+}) {
+  const done = total - failedThreadIds.length;
+  if (done === 0)
+    return `${past} nothing: ${allThreads(total)} could not be changed${listFailed(failedThreadIds)}.`;
+  const sentence = `${past} ${outOf(done, total)}${after}`;
+  return `${sentence}${note ? `; ${note}` : ""}${failedClause(failedThreadIds)}.`;
+}
+
+// "3 of 5 conversations" when some failed, "5 conversations" when none did.
+function outOf(done: number, total: number) {
+  return done === total
+    ? count(total, "conversation")
+    : `${done} of ${count(total, "conversation")}`;
+}
+
+function allThreads(total: number) {
+  return total === 1 ? "the conversation" : `all ${total} conversations`;
+}
+
+function failedClause(failedThreadIds: string[]) {
+  if (failedThreadIds.length === 0) return "";
+  return `; ${failedThreadIds.length} could not be changed${listFailed(failedThreadIds)}`;
+}
+
+// Thread IDs are long, so only the first few are named here; all of them,
+// with the reason for each, are in the result's failed list.
+function listFailed(failedThreadIds: string[]) {
+  const named = failedThreadIds.slice(0, FAILED_IDS_NAMED);
+  const more = failedThreadIds.length - named.length;
+  return ` (${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}; see failed)`;
+}
 
 function count(n: number, noun: string) {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
