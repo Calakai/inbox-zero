@@ -448,7 +448,14 @@ export async function updateThreadForMcp({
     ? "Deleted Items"
     : "Trash";
   const change = (id: string) =>
-    changeThread({ emailProvider, emailAccount, threadId: id, action, logger });
+    changeThread({
+      emailProvider,
+      emailAccount,
+      threadId: id,
+      action,
+      requireAll: target.kind === "many",
+      logger,
+    });
 
   if (target.kind === "one") {
     await change(target.threadId);
@@ -512,10 +519,10 @@ export async function moveThreadForMcp({
     throw new SafeError(
       `Not moved: "${folder.path}" is a system folder; use update_thread to archive, unarchive or trash.`,
     );
-  if (target.kind === "many" && isInTrashOrJunk(folders, folder))
-    throw new SafeError(
-      `Not moved: "${folder.path}" is inside Deleted Items or Junk, which a list cannot move into; nothing was moved.`,
-    );
+  const listBlocker =
+    target.kind === "many" && getListMoveBlocker(folders, folder);
+  if (listBlocker)
+    throw new SafeError(`Not moved: ${listBlocker}; nothing was moved.`);
 
   const move = (id: string) =>
     moveOneThread({
@@ -523,6 +530,7 @@ export async function moveThreadForMcp({
       emailAccount,
       threadId: id,
       folderId: folder.id,
+      requireAll: target.kind === "many",
       logger,
     });
 
@@ -605,7 +613,13 @@ export async function labelThreadForMcp({
     );
 
   const labelOne = (id: string) =>
-    labelOneThread({ emailProvider, label, threadId: id, remove });
+    labelOneThread({
+      emailProvider,
+      label,
+      threadId: id,
+      remove,
+      requireAll: target.kind === "many",
+    });
 
   if (target.kind === "one") {
     const labelled = await labelOne(target.threadId);
@@ -1228,16 +1242,22 @@ function subfolderCount(folder: OutlookFolder) {
 }
 
 // Only Deleted Items and Junk themselves carry a system type; a folder inside one
-// does not, though mail moved there is just as binned.
-function isInTrashOrJunk(
+// does not, though mail moved there is just as binned. A failed provider lookup
+// leaves them untagged, so without both a list cannot be checked.
+function getListMoveBlocker(
   folders: OutlookFlatFolder[],
   folder: OutlookFlatFolder,
 ) {
-  return folders.some(
-    (parent) =>
-      (parent.systemType === "TRASH" || parent.systemType === "SPAM") &&
-      folder.path.startsWith(`${parent.path}${FOLDER_SEPARATOR}`),
+  const bins = folders.filter(
+    ({ systemType }) => systemType === "TRASH" || systemType === "SPAM",
   );
+  if (bins.length < 2)
+    return "Deleted Items and Junk could not be identified, so a list cannot be moved right now";
+  if (
+    bins.some((bin) => folder.path.startsWith(`${bin.path}${FOLDER_SEPARATOR}`))
+  )
+    return `"${folder.path}" is inside Deleted Items or Junk, which a list cannot move into`;
+  return null;
 }
 
 function findFolder(folders: OutlookFlatFolder[], nameOrId: string) {

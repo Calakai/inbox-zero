@@ -88,7 +88,7 @@ describe("update_thread with threadIds", () => {
     expect(provider.archiveThread).toHaveBeenCalledWith(
       "t1",
       "owner@example.com",
-      { requireChange: true },
+      { requireChange: true, requireAll: true },
     );
     expect(result).toMatchObject({
       summary: "Archived 3 conversations; unarchive moves them back.",

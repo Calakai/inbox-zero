@@ -113,6 +113,7 @@ export async function runThreadMessageMutation({
   failureMessage,
   continueOnError = false,
   throwIfAllFail = false,
+  throwIfAnyFail = false,
 }: {
   messageIds: string[];
   threadId: string;
@@ -121,6 +122,7 @@ export async function runThreadMessageMutation({
   failureMessage: string;
   continueOnError?: boolean;
   throwIfAllFail?: boolean;
+  throwIfAnyFail?: boolean;
 }) {
   if (messageIds.length === 0) return;
 
@@ -158,6 +160,13 @@ export async function runThreadMessageMutation({
   if (throwIfAllFail && failures.length === messageIds.length) {
     throw error;
   }
+  // A new error, so one message's "not found" doesn't read as the whole thread
+  // being gone.
+  if (throwIfAnyFail) {
+    throw new Error(
+      `${failures.length} of ${messageIds.length} messages could not be changed`,
+    );
+  }
 }
 
 /**
@@ -171,6 +180,7 @@ export async function processThreadMessagesFallback({
   messageHandler,
   noMessagesMessage,
   throwIfAllFail = false,
+  throwIfAnyFail = false,
 }: {
   client: OutlookClient;
   threadId: string;
@@ -178,6 +188,7 @@ export async function processThreadMessagesFallback({
   messageHandler: (messageId: string) => Promise<unknown>;
   noMessagesMessage: string;
   throwIfAllFail?: boolean;
+  throwIfAnyFail?: boolean;
 }) {
   const messages = await client
     .getClient()
@@ -199,6 +210,7 @@ export async function processThreadMessagesFallback({
       failureMessage: "Failed to process message in thread fallback",
       continueOnError: true,
       throwIfAllFail,
+      throwIfAnyFail,
     });
   } else {
     logger.warn(noMessagesMessage, { threadId });

@@ -166,12 +166,14 @@ export async function changeThread({
   emailAccount,
   threadId,
   action,
+  requireAll,
   logger,
 }: {
   emailProvider: EmailProvider;
   emailAccount: McpEmailAccount;
   threadId: string;
   action: ThreadAction;
+  requireAll?: boolean;
   logger: Logger;
 }) {
   // Archive, unarchive and trash move every message in the conversation. The
@@ -195,6 +197,7 @@ export async function changeThread({
     if (action === "archive")
       await emailProvider.archiveThread(threadId, emailAccount.email, {
         requireChange: true,
+        ...(requireAll && { requireAll }),
       });
     else if (action === "unarchive")
       await emailProvider.unarchiveThread(threadId);
@@ -221,12 +224,14 @@ export async function moveOneThread({
   emailAccount,
   threadId,
   folderId,
+  requireAll,
   logger,
 }: {
   emailProvider: EmailProvider;
   emailAccount: McpEmailAccount;
   threadId: string;
   folderId: string;
+  requireAll?: boolean;
   logger: Logger;
 }) {
   await recordThreadFolders({ emailProvider, emailAccount, threadId, logger });
@@ -236,7 +241,7 @@ export async function moveOneThread({
       threadId,
       emailAccount.email,
       folderId,
-      { requireChange: true },
+      { requireChange: true, ...(requireAll && { requireAll }) },
     );
   } catch (error) {
     if (error instanceof OutlookThreadNotFoundError)
@@ -251,14 +256,16 @@ export async function labelOneThread({
   label,
   threadId,
   remove,
+  requireAll,
 }: {
   emailProvider: EmailProvider;
   label: EmailLabel;
   threadId: string;
   remove?: boolean;
+  requireAll?: boolean;
 }) {
   if (remove) {
-    await emailProvider.removeThreadLabel(threadId, label.id);
+    await emailProvider.removeThreadLabel(threadId, label.id, { requireAll });
     return 0;
   }
 

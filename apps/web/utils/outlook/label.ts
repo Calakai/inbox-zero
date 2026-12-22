@@ -333,11 +333,13 @@ export async function removeThreadLabel({
   client,
   threadId,
   categoryName,
+  requireAll = false,
   logger,
 }: {
   client: OutlookClient;
   threadId: string;
   categoryName: string;
+  requireAll?: boolean;
   logger: Logger;
 }) {
   if (!categoryName) {
@@ -366,6 +368,7 @@ export async function removeThreadLabel({
       }),
     failureMessage: "Failed to remove category from message",
     continueOnError: true,
+    throwIfAnyFail: requireAll,
   });
 }
 
@@ -376,6 +379,7 @@ export async function archiveThread({
   actionSource,
   folderId = "archive",
   requireChange = false,
+  requireAll = false,
   logger,
 }: {
   client: OutlookClient;
@@ -386,6 +390,7 @@ export async function archiveThread({
   // Off for app callers, which treat a gone or empty thread as done. On for a
   // caller that reports the move back, so it never claims one that didn't happen.
   requireChange?: boolean;
+  requireAll?: boolean;
   logger: Logger;
 }) {
   if (!folderId) {
@@ -438,6 +443,7 @@ export async function archiveThread({
       logger,
       filterError: error,
       requireChange,
+      requireAll,
     });
   }
   if (requireChange && messages.length === 0)
@@ -458,6 +464,7 @@ export async function archiveThread({
     failureMessage: "Failed to move message to folder",
     continueOnError: true,
     throwIfAllFail: requireChange,
+    throwIfAnyFail: requireAll,
   });
 
   const publishPromise = publishArchive({
@@ -789,6 +796,7 @@ async function archiveThreadWithFallback({
   logger,
   filterError,
   requireChange,
+  requireAll,
 }: {
   client: OutlookClient;
   threadId: string;
@@ -798,6 +806,7 @@ async function archiveThreadWithFallback({
   logger: Logger;
   filterError: unknown;
   requireChange: boolean;
+  requireAll: boolean;
 }) {
   logger.warn("Filter failed, trying alternative approach", {
     threadId,
@@ -821,6 +830,7 @@ async function archiveThreadWithFallback({
       noMessagesMessage:
         "No messages found for conversationId, skipping folder move",
       throwIfAllFail: requireChange,
+      throwIfAnyFail: requireAll,
     });
     if (requireChange && found === 0) throw new OutlookThreadNotFoundError();
 

@@ -1,5 +1,6 @@
 // One sentence per write tool, built only from the counts and names the tool
 // actually got back, so a model that repeats it cannot claim more than happened.
+import type { ThreadAction } from "@/utils/mcp/thread-changes";
 
 const FAILED_IDS_NAMED = 3;
 
@@ -93,7 +94,7 @@ export function updateThreadSummary({
   action,
   trashFolder,
 }: {
-  action: "archive" | "unarchive" | "trash" | "mark_read" | "mark_unread";
+  action: ThreadAction;
   trashFolder: "Deleted Items" | "Trash";
 }) {
   switch (action) {
@@ -118,7 +119,7 @@ export function updateThreadsSummary({
   total,
   failedThreadIds,
 }: {
-  action: "archive" | "unarchive" | "trash" | "mark_read" | "mark_unread";
+  action: ThreadAction;
   trashFolder: "Deleted Items" | "Trash";
   total: number;
   failedThreadIds: string[];

@@ -164,8 +164,11 @@ export type GetThreadOptions = {
 // requireChange makes a thread change fail, instead of returning quietly, when
 // nothing changed (the thread is gone or empty, or every message failed). Only
 // a caller that reports the change back sets it.
+// requireAll also fails it when only some messages failed. A list call sets it,
+// so a partly changed thread is not reported as done.
 export type ThreadChangeOptions = {
   requireChange?: boolean;
+  requireAll?: boolean;
 };
 
 export type ProviderMailboxSearch = {
@@ -459,7 +462,11 @@ export interface EmailProvider {
     draftId: string,
     attachmentId: string,
   ): Promise<DraftAttachmentsResult>;
-  removeThreadLabel(threadId: string, labelId: string): Promise<void>;
+  removeThreadLabel(
+    threadId: string,
+    labelId: string,
+    options?: Pick<ThreadChangeOptions, "requireAll">,
+  ): Promise<void>;
   removeThreadLabels(threadId: string, labelIds: string[]): Promise<void>;
   renameFolder(folderId: string, name: string): Promise<void>;
   replyToEmail(

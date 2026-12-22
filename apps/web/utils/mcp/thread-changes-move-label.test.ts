@@ -75,7 +75,7 @@ describe("move_thread with threadIds", () => {
       "t1",
       "owner@example.com",
       "clients-id",
-      { requireChange: true },
+      { requireChange: true, requireAll: true },
     );
     expect(recordedKeys()).toContain(heldKey("inbox"));
     expect(result).toMatchObject({
@@ -102,6 +102,37 @@ describe("move_thread with threadIds", () => {
         logger,
       }),
     ).rejects.toThrow("Deleted Items or Junk");
+    expect(moveThreadToFolder).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "TRASH",
+    "SPAM",
+  ] as const)("moves no list while the %s folder cannot be told apart", async (identified) => {
+    const moveThreadToFolder = vi.fn();
+    vi.mocked(resolveMcpEmailAccount).mockResolvedValue(outlookAccount);
+    // The provider drops a system type when its folder lookup fails.
+    vi.mocked(createEmailProvider).mockResolvedValue({
+      getFolders: vi.fn().mockResolvedValue([
+        folder({
+          id: "only-id",
+          displayName: "Identified",
+          systemType: identified,
+        }),
+        folder({ id: "trash-id", displayName: "Deleted Items" }),
+      ]),
+      getThreadFolderIds: vi.fn().mockResolvedValue(["inbox"]),
+      moveThreadToFolder,
+    } as never);
+
+    await expect(
+      moveThreadForMcp({
+        userId: "user_1",
+        threadIds: ["t1", "t2"],
+        folderId: "Deleted Items",
+        logger,
+      }),
+    ).rejects.toThrow("could not be identified");
     expect(moveThreadToFolder).not.toHaveBeenCalled();
   });
 
@@ -296,6 +327,9 @@ describe("label_thread with threadIds", () => {
     });
 
     expect(removeThreadLabel).toHaveBeenCalledTimes(2);
+    expect(removeThreadLabel).toHaveBeenCalledWith("t1", "label-1", {
+      requireAll: true,
+    });
     expect(labelMessage).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       summary: 'The label "FYI" is no longer on 2 conversations.',
