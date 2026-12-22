@@ -1024,6 +1024,81 @@ describe("OutlookProvider.removeThreadLabels", () => {
   });
 });
 
+describe("OutlookProvider thread changes with requireAll", () => {
+  it.each([
+    [1, "1 of 2 messages could not be changed"],
+    [2, "2 of 2 messages could not be changed"],
+  ])("fails a label removal when %i of its messages fail", async (failures, message) => {
+    const provider = providerWithLabelledThread(failures);
+
+    await expect(
+      provider.removeThreadLabel("thread-1", "to-reply-id", {
+        requireAll: true,
+      }),
+    ).rejects.toThrow(message);
+  });
+
+  it("still removes a label quietly on a partial failure by default", async () => {
+    const provider = providerWithLabelledThread(1);
+
+    await expect(
+      provider.removeThreadLabel("thread-1", "to-reply-id"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("passes requireAll on to archive and folder moves", async () => {
+    const archive = vi
+      .spyOn(outlookLabelModule, "archiveThread")
+      .mockResolvedValue(undefined);
+    const provider = new OutlookProvider({} as never, createTestLogger());
+    const options = { requireChange: true, requireAll: true };
+
+    await provider.archiveThread("thread-1", "owner@example.com", options);
+    await provider.moveThreadToFolder(
+      "thread-1",
+      "owner@example.com",
+      "folder-id",
+      options,
+    );
+
+    expect(archive).toHaveBeenCalledTimes(2);
+    for (const [args] of archive.mock.calls)
+      expect(args).toMatchObject(options);
+    archive.mockRestore();
+  });
+});
+
+function providerWithLabelledThread(failingPatches: number) {
+  const messages = ["m1", "m2"].map((id) => ({
+    id,
+    categories: ["To Reply"],
+  }));
+  let patched = 0;
+  const api = vi.fn((path: string) => {
+    if (path === "/me/outlook/masterCategories/to-reply-id")
+      return { get: async () => ({ displayName: "To Reply" }) };
+    if (path === "/me/messages") {
+      const get = async () => ({ value: messages });
+      return { filter: () => ({ select: () => ({ top: () => ({ get }) }) }) };
+    }
+    const request = {
+      select: () => request,
+      header: () => request,
+      get: async () => messages.find((m) => path.endsWith(`/${m.id}`)),
+      patch: async () => {
+        if (patched++ < failingPatches)
+          throw Object.assign(new Error("forbidden"), { statusCode: 403 });
+        return {};
+      },
+    };
+    return request;
+  });
+  return new OutlookProvider(
+    { getClient: () => ({ api }) } as never,
+    createTestLogger(),
+  );
+}
+
 describe("OutlookProvider.getMessagesBatch", () => {
   it("fills the folder and category caches once before fetching", async () => {
     const provider = new OutlookProvider({} as never, createTestLogger());

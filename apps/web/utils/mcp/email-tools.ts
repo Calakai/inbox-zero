@@ -20,14 +20,28 @@ import {
   archiveFolderSummary,
   createDraftSummary,
   deleteFolderSummary,
+  labelThreadsSummary,
   labelThreadSummary,
   markReadSummary,
   moveFolderToInboxSummary,
+  moveThreadsSummary,
   moveThreadSummary,
   runRulesSummary,
+  updateThreadsSummary,
   updateThreadSummary,
 } from "@/utils/mcp/summaries";
 import {
+  changeThread,
+  labelOneThread,
+  moveOneThread,
+  pickThreadTarget,
+  runThreadBatch,
+  THREAD_BATCH_MAX,
+  threadTargetShape,
+  type ThreadAction,
+} from "@/utils/mcp/thread-changes";
+import {
+  FOLDER_SEPARATOR,
   flattenOutlookFolders,
   type OutlookFolder,
 } from "@/utils/outlook/folders";
@@ -37,7 +51,6 @@ import {
   markFoldersSeenHoldingMail,
   wasFolderRecentlyHeldMail,
 } from "@/utils/redis/mcp-folder-held-mail";
-import { OutlookThreadNotFoundError } from "@/utils/outlook/thread-helpers";
 import { textToHtmlParagraphs } from "@/utils/string";
 import type { EmailProvider } from "@/utils/email/types";
 import type { Logger } from "@/utils/logger";
@@ -126,11 +139,10 @@ export const createDraftInputShape = {
 
 export const updateThreadInputShape = {
   ...mcpAccountSelectorShape,
-  threadId: z
-    .string()
-    .trim()
-    .min(1)
-    .describe("threadId from search_inbox or read_thread."),
+  ...threadTargetShape,
+  threadIds: threadTargetShape.threadIds.describe(
+    `Up to ${THREAD_BATCH_MAX} threadIds from search_inbox, to archive them all in one call. Only with action archive. Give this or threadId, not both.`,
+  ),
   action: z
     .enum(["archive", "unarchive", "trash", "mark_read", "mark_unread"])
     .describe(
@@ -140,11 +152,7 @@ export const updateThreadInputShape = {
 
 export const labelThreadInputShape = {
   ...mcpAccountSelectorShape,
-  threadId: z
-    .string()
-    .trim()
-    .min(1)
-    .describe("threadId from search_inbox or read_thread."),
+  ...threadTargetShape,
   labelName: z
     .string()
     .trim()
@@ -189,11 +197,7 @@ export const archiveFolderInputShape = folderInputShape;
 
 export const moveThreadInputShape = {
   ...mcpAccountSelectorShape,
-  threadId: z
-    .string()
-    .trim()
-    .min(1)
-    .describe("threadId from search_inbox or read_thread."),
+  ...threadTargetShape,
   folderId: z
     .string()
     .trim()
@@ -410,18 +414,26 @@ export async function createDraftForMcp({
 export async function updateThreadForMcp({
   userId,
   threadId,
+  threadIds,
   action,
   emailAccountId,
   emailAddress,
   logger,
 }: {
   userId: string;
-  threadId: string;
-  action: "archive" | "unarchive" | "trash" | "mark_read" | "mark_unread";
+  threadId?: string;
+  threadIds?: string[];
+  action: ThreadAction;
   emailAccountId?: string;
   emailAddress?: string;
   logger: Logger;
 }) {
+  const target = pickThreadTarget({ threadId, threadIds });
+  // One approval stands for every email in a list, so a list never reaches trash.
+  if (target.kind === "many" && action !== "archive")
+    throw new SafeError(
+      "threadIds works only with archive; send one threadId for any other action. Nothing was changed.",
+    );
   const emailAccount = await resolveMcpEmailAccount({
     userId,
     emailAccountId,
@@ -432,101 +444,68 @@ export async function updateThreadForMcp({
     provider: emailAccount.provider,
     logger,
   });
-
-  // Archive, unarchive and trash move every message in the conversation, so
-  // they can empty a folder no tool showed the model. Recorded before anything
-  // moves, and a failed read or record stops the move: archive's fallback for a
-  // rejected thread read still moves mail, which would leave that folder
-  // deletable without the user's yes.
-  if (
-    isMicrosoftProvider(emailAccount.provider) &&
-    action !== "mark_read" &&
-    action !== "mark_unread"
-  ) {
-    let folderIds: string[];
-    try {
-      folderIds = await emailProvider.getThreadFolderIds(threadId);
-    } catch (error) {
-      logger.warn("Could not read the folders a thread sits in", { error });
-      throw new SafeError(
-        "Not moved: could not check which folders this thread is in for the delete check; nothing was moved.",
-      );
-    }
-    // The Outlook moves skip a thread with no messages without failing.
-    if (folderIds.length === 0)
-      throw new SafeError(
-        "Not moved: the conversation was not found or has no messages; nothing was moved.",
-      );
-    const recorded = await Promise.all(
-      folderIds.map((folderId) =>
-        markFolderHeldMail({
-          emailAccountId: emailAccount.id,
-          folderId,
-          logger,
-        }),
-      ),
-    );
-    if (recorded.includes(false))
-      throw new SafeError(
-        "Not moved: could not record this thread's folders for the delete check; nothing was moved.",
-      );
-  }
-
-  try {
-    // The summary claims the change, so the provider must fail rather than
-    // return quietly when nothing changed.
-    if (action === "archive")
-      await emailProvider.archiveThread(threadId, emailAccount.email, {
-        requireChange: true,
-      });
-    else if (action === "unarchive")
-      await emailProvider.unarchiveThread(threadId);
-    else if (action === "trash")
-      await emailProvider.trashThread(
-        threadId,
-        emailAccount.email,
-        "automation",
-      );
-    else
-      await emailProvider.markReadThread(threadId, action === "mark_read", {
-        requireChange: true,
-      });
-  } catch (error) {
-    // Nothing changed, so it reaches the client as a refusal.
-    if (error instanceof OutlookThreadNotFoundError)
-      throw new SafeError(error.message);
-    throw error;
-  }
-
-  return {
-    summary: updateThreadSummary({
+  const trashFolder = isMicrosoftProvider(emailAccount.provider)
+    ? "Deleted Items"
+    : "Trash";
+  const change = (id: string) =>
+    changeThread({
+      emailProvider,
+      emailAccount,
+      threadId: id,
       action,
-      trashFolder: isMicrosoftProvider(emailAccount.provider)
-        ? "Deleted Items"
-        : "Trash",
+      requireAll: target.kind === "many",
+      logger,
+    });
+
+  if (target.kind === "one") {
+    await change(target.threadId);
+    return {
+      summary: updateThreadSummary({ action, trashFolder }),
+      emailAccount,
+      threadId: target.threadId,
+      action,
+      applied: true,
+    };
+  }
+
+  const { done, failed } = await runThreadBatch({
+    threadIds: target.threadIds,
+    logger,
+    run: change,
+  });
+  return {
+    summary: updateThreadsSummary({
+      action,
+      trashFolder,
+      total: target.threadIds.length,
+      failedThreadIds: failed.map((thread) => thread.threadId),
     }),
     emailAccount,
-    threadId,
     action,
-    applied: true,
+    requested: target.threadIds.length,
+    done,
+    failed,
   };
 }
 
 export async function moveThreadForMcp({
   userId,
   threadId,
+  threadIds,
   folderId,
   emailAccountId,
   emailAddress,
   logger,
 }: {
   userId: string;
-  threadId: string;
+  threadId?: string;
+  threadIds?: string[];
   folderId: string;
   emailAccountId?: string;
   emailAddress?: string;
   logger: Logger;
 }) {
+  const target = pickThreadTarget({ threadId, threadIds });
   const { emailAccount, emailProvider, folders } =
     await getOutlookFoldersForMcp({
       userId,
@@ -540,62 +519,57 @@ export async function moveThreadForMcp({
     throw new SafeError(
       `Not moved: "${folder.path}" is a system folder; use update_thread to archive, unarchive or trash.`,
     );
+  const listBlocker =
+    target.kind === "many" && getListMoveBlocker(folders, folder);
+  if (listBlocker)
+    throw new SafeError(`Not moved: ${listBlocker}; nothing was moved.`);
 
-  // The move can empty folders no tool showed the model, so every folder the
-  // thread leaves is recorded first, as update_thread does.
-  let sourceFolderIds: string[];
-  try {
-    sourceFolderIds = await emailProvider.getThreadFolderIds(threadId);
-  } catch (error) {
-    logger.warn("Could not read the folders a thread sits in", { error });
-    throw new SafeError(
-      "Not moved: could not check which folders this thread is in for the delete check; nothing was moved.",
-    );
-  }
-  if (sourceFolderIds.length === 0)
-    throw new SafeError(
-      "Not moved: the conversation was not found or has no messages; nothing was moved.",
-    );
-  const recorded = await Promise.all(
-    sourceFolderIds.map((id) =>
-      markFolderHeldMail({
-        emailAccountId: emailAccount.id,
-        folderId: id,
-        logger,
-      }),
-    ),
-  );
-  if (recorded.includes(false))
-    throw new SafeError(
-      "Not moved: could not record this thread's folders for the delete check; nothing was moved.",
-    );
+  const move = (id: string) =>
+    moveOneThread({
+      emailProvider,
+      emailAccount,
+      threadId: id,
+      folderId: folder.id,
+      requireAll: target.kind === "many",
+      logger,
+    });
 
-  try {
-    await emailProvider.moveThreadToFolder(
-      threadId,
-      emailAccount.email,
-      folder.id,
-      { requireChange: true },
-    );
-  } catch (error) {
-    if (error instanceof OutlookThreadNotFoundError)
-      throw new SafeError(error.message);
-    throw error;
+  if (target.kind === "one") {
+    await move(target.threadId);
+    return {
+      summary: moveThreadSummary({ path: folder.path }),
+      emailAccount,
+      threadId: target.threadId,
+      folderId: folder.id,
+      path: folder.path,
+      applied: true,
+    };
   }
 
+  const { done, failed } = await runThreadBatch({
+    threadIds: target.threadIds,
+    logger,
+    run: move,
+  });
   return {
-    summary: moveThreadSummary({ path: folder.path }),
+    summary: moveThreadsSummary({
+      path: folder.path,
+      total: target.threadIds.length,
+      failedThreadIds: failed.map((thread) => thread.threadId),
+    }),
     emailAccount,
-    threadId,
     folderId: folder.id,
     path: folder.path,
-    applied: true,
+    requested: target.threadIds.length,
+    done,
+    failed,
   };
 }
 
 export async function labelThreadForMcp({
   userId,
   threadId,
+  threadIds,
   labelName,
   remove,
   emailAccountId,
@@ -603,13 +577,15 @@ export async function labelThreadForMcp({
   logger,
 }: {
   userId: string;
-  threadId: string;
+  threadId?: string;
+  threadIds?: string[];
   labelName: string;
   remove?: boolean;
   emailAccountId?: string;
   emailAddress?: string;
   logger: Logger;
 }) {
+  const target = pickThreadTarget({ threadId, threadIds });
   const emailAccount = await resolveMcpEmailAccount({
     userId,
     emailAccountId,
@@ -630,32 +606,67 @@ export async function labelThreadForMcp({
     );
   }
 
-  let labelled = 0;
-  if (remove) {
-    await emailProvider.removeThreadLabel(threadId, label.id);
-  } else {
-    const messages = await emailProvider.getThreadMessages(threadId);
-    for (const message of messages) {
-      await emailProvider.labelMessage({
-        messageId: message.id,
-        labelId: label.id,
-        labelName: label.name,
-      });
-      labelled++;
-    }
-  }
+  // Gmail's system labels include Trash and Spam.
+  if (target.kind === "many" && label.type === "system")
+    throw new SafeError(
+      `Not changed: "${label.name}" is a system label, which a list cannot add or remove; nothing was changed.`,
+    );
 
-  return {
-    summary: labelThreadSummary({
+  const labelOne = (id: string) =>
+    labelOneThread({
+      emailProvider,
+      label,
+      threadId: id,
+      remove,
+      requireAll: target.kind === "many",
+    });
+
+  if (target.kind === "one") {
+    const labelled = await labelOne(target.threadId);
+    return {
+      summary: labelThreadSummary({
+        labelName: label.name,
+        removed: Boolean(remove),
+        messages: labelled,
+      }),
+      emailAccount,
+      threadId: target.threadId,
       labelName: label.name,
       removed: Boolean(remove),
-      messages: labelled,
+      applied: true,
+    };
+  }
+
+  const { results, done, failed } = await runThreadBatch({
+    threadIds: target.threadIds,
+    logger,
+    run: async (id) => {
+      const notFound = new SafeError(
+        "Conversation not found or it has no messages.",
+      );
+      // Outlook removes a label from the messages it finds, so a wrong ID finds
+      // none and would pass as done.
+      if (remove && (await emailProvider.getThreadMessages(id)).length === 0)
+        throw notFound;
+      const labelled = await labelOne(id);
+      if (!remove && labelled === 0) throw notFound;
+      return labelled;
+    },
+  });
+  return {
+    summary: labelThreadsSummary({
+      labelName: label.name,
+      removed: Boolean(remove),
+      total: target.threadIds.length,
+      messages: results.reduce((sum, labelled) => sum + labelled, 0),
+      failedThreadIds: failed.map((thread) => thread.threadId),
     }),
     emailAccount,
-    threadId,
     labelName: label.name,
     removed: Boolean(remove),
-    applied: true,
+    requested: target.threadIds.length,
+    done,
+    failed,
   };
 }
 
@@ -1228,6 +1239,25 @@ function isCustomFolderWithContent(folder: OutlookFolder) {
 
 function subfolderCount(folder: OutlookFolder) {
   return Math.max(folder.childFolderCount ?? 0, folder.childFolders.length);
+}
+
+// Only Deleted Items and Junk themselves carry a system type; a folder inside one
+// does not, though mail moved there is just as binned. A failed provider lookup
+// leaves them untagged, so without both a list cannot be checked.
+function getListMoveBlocker(
+  folders: OutlookFlatFolder[],
+  folder: OutlookFlatFolder,
+) {
+  const bins = folders.filter(
+    ({ systemType }) => systemType === "TRASH" || systemType === "SPAM",
+  );
+  if (bins.length < 2)
+    return "Deleted Items and Junk could not be identified, so a list cannot be moved right now";
+  if (
+    bins.some((bin) => folder.path.startsWith(`${bin.path}${FOLDER_SEPARATOR}`))
+  )
+    return `"${folder.path}" is inside Deleted Items or Junk, which a list cannot move into`;
+  return null;
 }
 
 function findFolder(folders: OutlookFlatFolder[], nameOrId: string) {

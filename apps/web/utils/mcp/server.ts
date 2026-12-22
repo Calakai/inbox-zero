@@ -274,14 +274,14 @@ export async function handleMcpServerRequest(
       {
         title: "Update thread",
         description:
-          "Archive, unarchive, trash, mark read or mark unread one inbox thread by thread ID. Archiving only moves the thread out of the inbox and can be undone with unarchive. Trash moves it to Deleted Items or Trash, where it can still be restored; no tool permanently deletes mail or empties the trash. Nothing is sent.",
+          "Archive, unarchive, trash, mark read or mark unread one inbox thread by threadId, or archive many in one call with threadIds (use this for a list of search results; no other action takes a list). Archiving only moves a thread out of the inbox and can be undone with unarchive. Trash moves it to Deleted Items or Trash, where it can still be restored; no tool permanently deletes mail or empties the trash. Nothing is sent. With threadIds, done lists the threads changed and failed lists the rest with the reason; send only those again.",
         inputSchema: updateThreadInputShape,
         annotations: { ...mailboxWriteAnnotations, title: "Update thread" },
       },
       runWriteTool("update_thread", "Update thread", async (args) =>
         updateThreadForMcp({
           userId,
-          threadId: String(args.threadId),
+          ...threadTarget(args),
           action: args.action as
             | "archive"
             | "unarchive"
@@ -299,14 +299,14 @@ export async function handleMcpServerRequest(
       {
         title: "Label thread",
         description:
-          "Add or remove an existing label (an Outlook category or Gmail label) on every message in one thread. It never creates or deletes labels; an unknown name fails and lists the existing labels.",
+          "Add or remove an existing label (an Outlook category or Gmail label) on every message in a thread: one with threadId, or many in one call with threadIds. It never creates or deletes labels; an unknown name fails and lists the existing labels. With threadIds, Gmail system labels such as Trash or Spam are refused, done lists the threads changed and failed lists the rest with the reason; send only those again.",
         inputSchema: labelThreadInputShape,
         annotations: { ...mailboxWriteAnnotations, title: "Label thread" },
       },
       runWriteTool("label_thread", "Label thread", async (args) =>
         labelThreadForMcp({
           userId,
-          threadId: String(args.threadId),
+          ...threadTarget(args),
           labelName: String(args.labelName),
           remove: args.remove === true,
           ...accountSelector(args),
@@ -320,14 +320,14 @@ export async function handleMcpServerRequest(
       {
         title: "Move thread",
         description:
-          "Move one thread into one of the user's own Outlook folders (not Inbox, Archive or Deleted Items; use update_thread for those), by thread ID and a folder name or folderId from list_folders. Moving it out of the inbox is how a thread is filed; it can be moved back with update_thread unarchive. An unknown or ambiguous folder name fails and lists close matches; folders are never created. Outlook only; Gmail has labels, use label_thread. Nothing is deleted or sent.",
+          "Move threads into one of the user's own Outlook folders (not Inbox, Archive or Deleted Items; use update_thread for those): one with threadId, or many in one call with threadIds, plus a folder name or folderId from list_folders. Moving a thread out of the inbox is how it is filed; it can be moved back with update_thread unarchive. An unknown or ambiguous folder name fails and lists close matches; folders are never created. Outlook only; Gmail has labels, use label_thread. Nothing is deleted or sent. With threadIds, folders inside Deleted Items or Junk are refused, done lists the threads moved and failed lists the rest with the reason; send only those again.",
         inputSchema: moveThreadInputShape,
         annotations: { ...mailboxWriteAnnotations, title: "Move thread" },
       },
       runWriteTool("move_thread", "Move thread", async (args) =>
         moveThreadForMcp({
           userId,
-          threadId: String(args.threadId),
+          ...threadTarget(args),
           folderId: String(args.folderId),
           ...accountSelector(args),
           logger: toolLogger,
@@ -813,6 +813,15 @@ function toWriteToolError(title: string, error: unknown) {
   return new Error(
     `${title} failed: ${message}. Some changes may have gone through; check with search_inbox or list_folders before saying what changed.`,
   );
+}
+
+function threadTarget(args: Record<string, unknown>) {
+  return {
+    threadId: typeof args.threadId === "string" ? args.threadId : undefined,
+    threadIds: Array.isArray(args.threadIds)
+      ? args.threadIds.map(String)
+      : undefined,
+  };
 }
 
 function accountSelector(args: Record<string, unknown>) {

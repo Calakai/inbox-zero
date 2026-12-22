@@ -333,11 +333,13 @@ export async function removeThreadLabel({
   client,
   threadId,
   categoryName,
+  requireAll = false,
   logger,
 }: {
   client: OutlookClient;
   threadId: string;
   categoryName: string;
+  requireAll?: boolean;
   logger: Logger;
 }) {
   if (!categoryName) {
@@ -366,6 +368,7 @@ export async function removeThreadLabel({
       }),
     failureMessage: "Failed to remove category from message",
     continueOnError: true,
+    throwIfAnyFail: requireAll,
   });
 }
 
@@ -376,6 +379,7 @@ export async function archiveThread({
   actionSource,
   folderId = "archive",
   requireChange = false,
+  requireAll = false,
   logger,
 }: {
   client: OutlookClient;
@@ -386,6 +390,7 @@ export async function archiveThread({
   // Off for app callers, which treat a gone or empty thread as done. On for a
   // caller that reports the move back, so it never claims one that didn't happen.
   requireChange?: boolean;
+  requireAll?: boolean;
   logger: Logger;
 }) {
   if (!folderId) {
@@ -428,7 +433,10 @@ export async function archiveThread({
       logger,
     });
   } catch (error) {
-    if (error instanceof OutlookThreadPaginationError) throw error;
+    // The fallback sees only part of the mailbox, so it cannot promise a whole
+    // thread moved.
+    if (error instanceof OutlookThreadPaginationError || requireAll)
+      throw error;
     return archiveThreadWithFallback({
       client,
       threadId,
@@ -458,6 +466,7 @@ export async function archiveThread({
     failureMessage: "Failed to move message to folder",
     continueOnError: true,
     throwIfAllFail: requireChange,
+    throwIfAnyFail: requireAll,
   });
 
   const publishPromise = publishArchive({

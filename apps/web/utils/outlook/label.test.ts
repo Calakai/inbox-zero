@@ -259,6 +259,31 @@ describe("archiveThread", () => {
       await expect(archive(client, true)).resolves.toEqual({ status: 200 });
     });
 
+    it("with requireAll, fails on a partial move", async () => {
+      const { client, post } = createPagingClient([
+        { value: [{ id: "m1" }, { id: "m2" }] },
+      ]);
+      // Not "not found": the other message did move.
+      post.mockRejectedValueOnce(new Error("Requested entity was not found."));
+
+      await expect(archive(client, true, undefined, true)).rejects.toThrow(
+        "1 of 2 messages could not be changed",
+      );
+    });
+
+    it("with requireAll, moves nothing when the whole thread cannot be read", async () => {
+      const { client, post } = createPagingClient([
+        { error: new Error("Invalid filter clause") },
+        // The fallback read sees only part of the mailbox.
+        { value: [{ id: "m1" }] },
+      ]);
+
+      await expect(archive(client, true, undefined, true)).rejects.toThrow(
+        "Invalid filter clause",
+      );
+      expect(post).not.toHaveBeenCalled();
+    });
+
     it("fails without moving anything when a custom destination folder is missing", async () => {
       const { client, post } = createPagingClient([
         { error: new Error("The specified folder could not be found") },
@@ -318,6 +343,7 @@ describe("archiveThread", () => {
     client: OutlookClient,
     requireChange?: boolean,
     folderId?: string,
+    requireAll?: boolean,
   ) {
     return archiveThread({
       client,
@@ -326,6 +352,7 @@ describe("archiveThread", () => {
       actionSource: "user",
       ...(folderId ? { folderId } : {}),
       ...(requireChange ? { requireChange } : {}),
+      ...(requireAll ? { requireAll } : {}),
       logger: createTestLogger(),
     });
   }

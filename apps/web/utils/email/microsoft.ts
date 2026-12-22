@@ -567,6 +567,7 @@ export class OutlookProvider implements EmailProvider {
       actionSource: "automation",
       folderId: "archive",
       requireChange: options?.requireChange,
+      requireAll: options?.requireAll,
       logger: this.logger,
     });
   }
@@ -1168,7 +1169,11 @@ export class OutlookProvider implements EmailProvider {
     ];
   }
 
-  async removeThreadLabel(threadId: string, labelId: string): Promise<void> {
+  async removeThreadLabel(
+    threadId: string,
+    labelId: string,
+    options?: Pick<ThreadChangeOptions, "requireAll">,
+  ): Promise<void> {
     // Get the label to convert ID to name (Outlook uses names)
     // NOTE: if we have name already, we can skip this step. But because we let users use custom ids and we're not storing the custom category name, we need to first fetch the name.
     try {
@@ -1179,6 +1184,7 @@ export class OutlookProvider implements EmailProvider {
         client: this.client,
         threadId,
         categoryName,
+        requireAll: options?.requireAll,
         logger: this.logger,
       });
     } catch (error) {
@@ -2610,6 +2616,7 @@ export class OutlookProvider implements EmailProvider {
       actionSource: "automation",
       folderId,
       requireChange: options?.requireChange,
+      requireAll: options?.requireAll,
       logger: this.logger,
     });
   }
