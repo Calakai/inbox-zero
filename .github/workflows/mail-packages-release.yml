@@ -40,7 +40,9 @@ jobs:
       - name: Build packages
         run: pnpm -F @inboxzero/mail-core -F @inboxzero/mail-sqlite -F @inboxzero/mail-react run build
 
+      # These are the original project's packages; a fork only builds them.
       - name: Publish to npm
+        if: github.repository == 'elie222/inbox-zero'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
