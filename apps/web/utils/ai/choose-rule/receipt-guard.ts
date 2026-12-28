@@ -14,23 +14,25 @@ export function isCompletedPurchase(
   const body = emailToContentForAI(message, { maxLength: 0 });
   const text = fold(`${subject} ${body}`);
 
-  // Sorted first: a mail that asks for money, or tells of money still owed, is a
+  if (JOB_MAIL.test(text) || !MONEY.test(text)) return false;
+  if (NOT_A_PURCHASE_SUBJECT.test(subject)) return false;
+
+  // A subject that proves a purchase outweighs the small print, where true
+  // receipts speak of refunds and balances. Only an unpaid amount overrules it.
+  const subjectProves =
+    PURCHASE_PROOF_SUBJECT.test(subject) ||
+    (AMOUNT_SUBJECT.test(subject) && PAID_BY_YOU.test(text));
+  if (subjectProves) return !BILL.test(subject) && !UNPAID.test(text);
+
+  // Otherwise a mail that asks for money, or tells of money still owed, is a
   // bill and stays, whatever else it says.
-  if (BILL.test(text) || JOB_MAIL.test(text)) return false;
-  if (NOT_A_PURCHASE_SUBJECT.test(subject) || !MONEY.test(text)) return false;
+  if (BILL.test(text)) return false;
   // Newsletters and sales mail use these words in passing, so bulk mail has to
   // say so in its subject.
   if (message.headers["list-unsubscribe"] && !PURCHASE_SUBJECT.test(subject)) {
     return false;
   }
-
-  // Only then proof: an amount, and a finished act. A noun like "receipt" or
-  // "confirmation" counts only in the subject.
-  return (
-    FINISHED_ACT.test(text) ||
-    RECEIPT_SUBJECT.test(subject) ||
-    CONFIRMATION_SUBJECT.test(subject)
-  );
+  return FINISHED_ACT.test(text);
 }
 
 function fold(text: string) {
@@ -58,15 +60,33 @@ const BILL = new RegExp(
   ].join("|"),
   "i",
 );
+// Money that is still to be paid, said firmly enough to overrule the subject.
+const UNPAID =
+  /\b(past due|overdue|unpaid|(amount|balance) due(?! ?:? ?\$0\.00)|payment (is due|due (now|today))|due (upon|within|in \d+)|please (pay|ensure|settle|remit)|pay (now|invoice)|days to pay|net 30|not (yet )?(been )?paid|awaiting (your )?payment|payment (is )?pending|(once|when|after) we(?:'ve| have)? received? your payment|declined|payment (failed|was unsuccessful)|(unable|could not|couldn't) (to )?(process|charge)|problem (billing|charging|with your payment))\b/i;
 const NOT_A_PURCHASE_SUBJECT =
-  /\b(shipped|shipping|out for delivery|delivered|on (its|the) way|tracking|booking|reservation|appointment|trial|renews (on|soon)|renewing soon|upcoming (renewal|charge|payment)|\d+% off|save \d+%|sign-?in|security|suspicious|alert|newsletter|digest)/i;
+  /\b(shipped|shipping|out for delivery|delivered|on (its|the) way|tracking|booking|reservation|appointment|trial|renews (on|soon)|renewing soon|upcoming (renewal|charge|payment)|\d+% off|save \d+%|sign-?in|security|suspicious|alert|newsletter|digest|reward|next order|free delivery)|\$\d+ off\b/i;
+// Subjects that by themselves say a purchase happened.
+const PURCHASE_PROOF_SUBJECT = new RegExp(
+  [
+    String.raw`^(\[[^\]]+\] )?((re|fwd?): )?(your ([\w-]+ ){0,2}receipt\b|receipt (from|for|#))`,
+    String.raw`\b(payment|sales|purchase|order|ordering) receipt\b`,
+    String.raw`\b(order|purchase|payment) confirm\w*`,
+    String.raw`^ordered:? \d+ items?\b`,
+    String.raw`^your ([\w'-]+ ){0,3}order with\b`,
+    String.raw`\border received\b`,
+    String.raw`^thank(s| you) for your ([\w'&.-]+ ){0,3}(order|purchase)\b`,
+    String.raw`^your purchase (from|at)\b`,
+    String.raw`\bpayment (has been|was) (applied|received)\b`,
+  ].join("|"),
+  "i",
+);
+// A payment service names the merchant and the amount, then says who paid.
+const AMOUNT_SUBJECT = /: [$€£]\s?[\d,]+\.\d{2}( [A-Z]{3})?$/;
+const PAID_BY_YOU = /\b(you paid|you(?:'ve)? sent (a payment|[$€£]))/i;
 const PURCHASE_SUBJECT =
   /\b(receipt|order|payment|invoice|purchase|you(?:'ve| have)? paid)\b/i;
 const MONEY =
   /[$€£¥₹]\s?\d|\b(USD|EUR|GBP|CAD|AUD)\s?\d|\d[.,]\d{2}\s?(USD|EUR|GBP|CAD|AUD|€)/;
 // Past acts with the buyer or the order as subject, and the labels receipts use.
 const FINISHED_ACT =
-  /\b(you(?:'ve| have)? paid|you (were|have been) charged|(was|has been) charged|we(?:'ve| have)? (charged|received your payment)|payment (was |has been )?received|order (is |has been |was )?(confirmed|placed|received)|thank(s| you) for (your )?(order|purchase|payment)|amount paid|total (paid|charged)|date paid)\b|[.:|] paid (on|with|by|via)\b/i;
-const CONFIRMATION_SUBJECT = /\b(order|purchase|payment) confirm\w*/i;
-const RECEIPT_SUBJECT =
-  /^((re|fwd?): )?(your ([\w-]+ ){0,2}receipt\b|(payment )?receipt (from|for|#))/i;
+  /\b(you(?:'ve| have)? paid|you sent a payment|you (were|have been) charged|(was|has been) charged|we(?:'ve| have)? (charged|received your payment)|payment (was |has been )?received|order (is |has been |was )?(confirmed|placed|received)|thank(s| you) for (your )?(order|purchase|payment)|amount paid|total (paid|charged)|date paid)\b|[.:|] paid (on|with|by|via)\b/i;

@@ -152,7 +152,8 @@ describe("isCompletedPurchase", () => {
       `$75.00. ${proof} ${bill}`,
       `$75.00. ${bill} ${proof}`,
     ]).filter((body) =>
-      isCompletedPurchase(toMessage({ subject: "Your receipt", body })),
+      // A subject that proves a purchase is held to fewer words; see shapes.
+      isCompletedPurchase(toMessage({ subject: "Hello", body })),
     );
 
     expect(moved).toEqual([]);
