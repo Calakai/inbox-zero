@@ -115,10 +115,22 @@ describe("isCompletedPurchase", () => {
     "You’ll be billed.",
     "It must be paid.",
     "If not paid by May 1, a fee applies.",
+    "Payable within 10 days.",
+    "Pay invoice.",
+    "Pay now.",
+    "Scheduled for May 1.",
+    "Upcoming.",
+    "Deposit.",
+    "Refund.",
+    "You were refunded.",
+    "Your card was credited.",
+    "Transfer.",
+    "Declined.",
+    "You have 30 days to pay.",
+    "Net 30.",
   ];
   const PROOF_PHRASES = [
     "You paid.",
-    "Your invoice was paid.",
     "Payment received.",
     "We received your payment.",
     "Your order is confirmed.",
@@ -144,6 +156,14 @@ describe("isCompletedPurchase", () => {
     );
 
     expect(moved).toEqual([]);
+  });
+
+  it('does not take "was paid" as proof on its own', () => {
+    const body = "$75.00. Your invoice was paid.";
+
+    expect(isCompletedPurchase(toMessage({ subject: "Hello", body }))).toBe(
+      false,
+    );
   });
 
   it("keeps an empty message", () => {

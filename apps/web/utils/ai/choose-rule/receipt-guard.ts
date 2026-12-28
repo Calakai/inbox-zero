@@ -51,6 +51,8 @@ const BILL = new RegExp(
     String.raw`\b(to pay|pay (now|by|your))\b`,
     String.raw`\b(payment|card) (failed|was declined|declined|was unsuccessful)\b`,
     String.raw`\b(unable|could not|couldn't) (to )?(process|charge)\b`,
+    String.raw`\b(payable|pay invoice|pay now|days to pay|net 30|declined)\b`,
+    String.raw`\b(scheduled|upcoming|deposits?|refunds?|refunded|credited|transfers?)\b`,
     // A payment spoken of as conditional or still to come.
     String.raw`(\b(if|once|when|after|until|unless|before|will|would)|'ll)( [\w']+){0,3} (pay|paid|payment)\b`,
   ].join("|"),
@@ -64,7 +66,7 @@ const MONEY =
   /[$€£¥₹]\s?\d|\b(USD|EUR|GBP|CAD|AUD)\s?\d|\d[.,]\d{2}\s?(USD|EUR|GBP|CAD|AUD|€)/;
 // Past acts with the buyer or the order as subject, and the labels receipts use.
 const FINISHED_ACT =
-  /\b(you(?:'ve| have)? paid|you (were|have been) charged|(was|has been) (paid|charged)|we(?:'ve| have)? (charged|received your payment)|payment (was |has been )?received|order (is |has been |was )?(confirmed|placed|received)|thank(s| you) for (your )?(order|purchase|payment)|amount paid|total (paid|charged)|date paid)\b|[.:|] paid (on|with|by|via)\b/i;
+  /\b(you(?:'ve| have)? paid|you (were|have been) charged|(was|has been) charged|we(?:'ve| have)? (charged|received your payment)|payment (was |has been )?received|order (is |has been |was )?(confirmed|placed|received)|thank(s| you) for (your )?(order|purchase|payment)|amount paid|total (paid|charged)|date paid)\b|[.:|] paid (on|with|by|via)\b/i;
 const CONFIRMATION_SUBJECT = /\b(order|purchase|payment) confirm\w*/i;
 const RECEIPT_SUBJECT =
   /^((re|fwd?): )?(your ([\w-]+ ){0,2}receipt\b|(payment )?receipt (from|for|#))/i;

@@ -32,7 +32,7 @@ export const GET = withError("cron/misfiled-receipts", async (request) => {
       // Mail the check already stopped was never moved.
       actionItems: {
         none: {
-          type: ActionType.MOVE_FOLDER,
+          type: { in: [ActionType.MOVE_FOLDER, ActionType.ARCHIVE] },
           executionStatus: ExecutedActionStatus.SKIPPED,
         },
       },

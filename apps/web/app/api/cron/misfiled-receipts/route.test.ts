@@ -65,7 +65,10 @@ describe("misfiled receipts list", () => {
     expect(
       prisma.executedRule.findMany.mock.calls[0][0]?.where?.actionItems,
     ).toEqual({
-      none: { type: "MOVE_FOLDER", executionStatus: "SKIPPED" },
+      none: {
+        type: { in: ["MOVE_FOLDER", "ARCHIVE"] },
+        executionStatus: "SKIPPED",
+      },
     });
   });
 
