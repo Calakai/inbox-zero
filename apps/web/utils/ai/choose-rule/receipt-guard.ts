@@ -12,23 +12,25 @@ export function isCompletedPurchase(
 ) {
   const subject = fold(message.headers.subject ?? "");
   const body = emailToContentForAI(message, { maxLength: 0 });
-  // Nothing due is not a bill, so it is taken out before anything is judged.
-  const text = fold(`${subject} ${body}`).replace(NOTHING_DUE, "");
+  // Neither is money owed, so both are taken out before anything is judged.
+  const text = fold(`${subject} ${body}`)
+    .replace(NOTHING_DUE, "")
+    .replace(RETURN_WINDOW, "");
 
   if (JOB_MAIL.test(text) || !MONEY.test(text)) return false;
   if (NOT_A_PURCHASE_SUBJECT.test(subject)) return false;
   // Checked before anything can pass the mail.
-  if (UNPAID.test(text) || CALL_TO_UNDO.test(text)) return false;
+  if (STRONG.test(text) || CALL_TO_UNDO.test(text)) return false;
 
   // A subject whose form names a finished purchase outweighs the small print,
   // where true receipts speak of refunds and balances.
   const namesPurchase =
     FINISHED_PURCHASE_SUBJECT.test(subject) ||
     (AMOUNT_SUBJECT.test(subject) && PAID_BY_YOU.test(text));
-  if (namesPurchase) return !BILL.test(subject);
+  if (namesPurchase) return !MILD.test(subject);
 
   // Under any other subject even a mild bill word keeps the mail.
-  if (BILL.test(text)) return false;
+  if (MILD.test(text)) return false;
   // Newsletters and sales mail use these words in passing, so bulk mail has to
   // say so in its subject.
   if (message.headers["list-unsubscribe"] && !PURCHASE_SUBJECT.test(subject)) {
@@ -43,11 +45,23 @@ function fold(text: string) {
 
 const JOB_MAIL =
   /\b(your application|job application|applying|applicants?|you(?:'ve| have)? applied|interview\w*|recruit\w*|talent (acquisition|team)|hiring (team|manager|process)|candidates?|candidacy|job offer|offer letter|offer of employment|pleased to offer you|salary|assessment|(this|the|a|our) ([\w-]+ ){0,4}(position|role)|(your|a|the|attached) (cv|resume))\b|r[ée]sumé/i;
-// Money still to be paid, given back, or a payment that did not happen: firm
-// enough to overrule any subject.
-const UNPAID = new RegExp(
+// Stops every subject: money owed, to come, given back, or not gone through.
+// Dropping a line here lets bills with a receipt-like subject be filed.
+const STRONG = new RegExp(
   [
-    String.raw`\b(past due|overdue|unpaid|days to pay|net 30|declined)\b`,
+    String.raw`\b(bills?|due(?! to\b)|overdue|outstanding)\b`,
+    String.raw`\b(unpaid|owe[ds]?|auto-?pay|automatic payments?)\b`,
+    String.raw`\bplease (pay|ensure|send|settle|remit)\b`,
+    String.raw`\bnot (yet )?(been )?(paid|charged|received)\b`,
+    String.raw`(\b(will|to|must|should)|'ll) be (charged|billed|debited|paid)\b`,
+    String.raw`(\bwill|'ll) (charge|bill|debit)\b`,
+    String.raw`\b(to pay|pay (now|by|your))\b`,
+    String.raw`\b(payment|card) (failed|was declined|declined|was unsuccessful)\b`,
+    String.raw`\b(unable|could not|couldn't) (to )?(process|charge)\b`,
+    String.raw`\b(payable|pay invoice|pay now|days to pay|net 30|declined)\b`,
+    String.raw`\b(scheduled|upcoming)\b`,
+    // A payment spoken of as conditional or still to come.
+    String.raw`(\b(if|once|when|after|until|unless|before|will|would)|'ll)( [\w']+){0,3} (pay|paid|payment)\b`,
     String.raw`\b(amount|balance|total) due\b|\bpayment due ?:`,
     String.raw`\b(will|'ll) be (debited|withdrawn|deducted|processed on)\b`,
     String.raw`\b(didn't|did not|couldn't) go through\b`,
@@ -71,22 +85,11 @@ const NOTHING_DUE =
 // or say it was not you.
 const CALL_TO_UNDO =
   /\bcall\b[^!?]{0,40}?\d[\d ().-]{7,}\d[^.!?]{0,40}\b(cancel|refund|dispute)|\b(cancel|refund|dispute)\w*\b[^.!?]{0,40}?\bcall(ing)?\b[^!?]{0,30}?\d[\d ().-]{7,}\d|\b(did not|didn't) (authori[sz]e|make|place)\b.{0,80}?\d[\d ().-]{7,}\d/i;
-// Milder words, for mail whose subject proves nothing.
-const BILL = new RegExp(
-  [
-    String.raw`\b(bills?|statement|balance|due(?! to\b)|outstanding|payable)\b`,
-    String.raw`\b(owe[ds]?|reminder|auto-?pay|automatic payments?)\b`,
-    String.raw`\bplease send\b`,
-    String.raw`\bnot (yet )?(been )?(charged|received)\b`,
-    String.raw`(\b(will|to|must|should)|'ll) be (charged|billed|debited|paid)\b`,
-    String.raw`(\bwill|'ll) (charge|bill|debit)\b`,
-    String.raw`\b(to pay|pay (by|your))\b`,
-    String.raw`\b(scheduled|upcoming|deposits?|refunds?|refunded|credited|transfers?)\b`,
-    // A payment spoken of as conditional or still to come.
-    String.raw`(\b(if|once|when|after|until|unless|before|will|would)|'ll)( [\w']+){0,3} (pay|paid|payment)\b`,
-  ].join("|"),
-  "i",
-);
+// The bare words true receipts carry in their small print.
+const MILD =
+  /\b(statement|balance|refunds?|refunded|deposits?|transfers?|credited|reminder)\b/i;
+// A window for sending goods back is not money due.
+const RETURN_WINDOW = /\breturns? (are |is )?due within \d+ days\b/gi;
 const NOT_A_PURCHASE_SUBJECT =
   /\b(shipped|shipping|dispatched|out for delivery|delivered|on (its|the) way|tracking|booking|reservation|appointment|on hold|cancell?ed|cancellation|trial|renews (on|soon)|renewing soon|upcoming (renewal|charge|payment)|\d+% off|save \d+%|sign-?in|security|suspicious|alert|newsletter|digest|reward|next order|is free|free delivery|did you (make|authori[sz]e))|\$\d+ off\b/i;
 // Subjects that name a finished purchase by their form. No general ones such as

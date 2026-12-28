@@ -133,12 +133,7 @@ const reviewed: [
     false,
   ],
   ["Your receipt from Fern Studio", "Paid £22.00. Balance due £0.00.", true],
-  // Stays by choice: a general subject, and "due" is a bill word there.
-  [
-    "Order confirmation",
-    "Total $34.00. Returns are due within 30 days.",
-    false,
-  ],
+  ["Order confirmation", "Total $34.00. Returns are due within 30 days.", true],
   [
     "Your receipt from Coho Coffee",
     "Total $4.75. Problem with your payment? Contact us.",
@@ -265,6 +260,95 @@ const hidden: [subject: string, body: string, moved: boolean][] = [
   ],
 ];
 
+// From the fourth review: the live version stopped all four.
+const regressed: [subject: string, body: string][] = [
+  ["Thank you for your order", "Total $480.00. Payment is due January 15."],
+  [
+    "Your receipt from Fern Studio",
+    "Paid $0.00 today. You will be charged $99.00 on January 5.",
+  ],
+  [
+    "Your Sunday evening order with Munchly",
+    "Your order was cancelled. You have not been charged the $18.12.",
+  ],
+  ["Order confirmation", "Total $12.00. Your card failed."],
+];
+
+const PURCHASE_FORMS: [subject: string, body: string][] = [
+  ["Your receipt from Fern Studio", ""],
+  ["[Codeyard] Payment Receipt for sam-dev", ""],
+  ["Corner Deli Mobile Ordering Receipt", ""],
+  ["Ordered 2 items: Office Supplies", ""],
+  ["Thank you for your order", ""],
+  ["Your purchase from Fern Studio", ""],
+  ["Your Sunday evening order with Munchly", ""],
+  ["Fern Studio: $30.00 USD", "You paid $30.00 USD."],
+];
+
+// One sentence for every word the live list stops on, except the small-print
+// words: statement, balance, refund, deposit, transfer, credited, reminder.
+const LIVE_STRONG = [
+  "Your bill.",
+  "Your bills.",
+  "Due May 1.",
+  "It is overdue.",
+  "Outstanding.",
+  "Unpaid.",
+  "You owe.",
+  "Amount owed.",
+  "He owes.",
+  "AutoPay.",
+  "Auto-pay.",
+  "Automatic payment.",
+  "Automatic payments.",
+  "Please pay.",
+  "Please ensure.",
+  "Please send it.",
+  "Please settle.",
+  "Please remit.",
+  "Not paid.",
+  "Not charged.",
+  "Not received.",
+  "Not yet been paid.",
+  "You will be charged.",
+  "You’ll be billed.",
+  "It must be debited.",
+  "It should be paid.",
+  "Due to be charged.",
+  "We will charge you.",
+  "We'll bill you.",
+  "We will debit it.",
+  "How to pay.",
+  "Pay now.",
+  "Pay by card.",
+  "Pay your share.",
+  "Payment failed.",
+  "Your card failed.",
+  "Payment was declined.",
+  "Card declined.",
+  "Payment was unsuccessful.",
+  "Unable to process.",
+  "Could not charge.",
+  "Couldn't process.",
+  "Payable.",
+  "Pay invoice.",
+  "30 days to pay.",
+  "Net 30.",
+  "Declined.",
+  "Scheduled.",
+  "Upcoming.",
+  "If you pay.",
+  "Once we get payment.",
+  "When paid.",
+  "After your payment.",
+  "Until paid.",
+  "Unless you pay.",
+  "Before payment.",
+  "It will take payment.",
+  "We would need payment.",
+  "We'll take payment.",
+];
+
 const message = (subject: string, body: string, bulk = false) => ({
   headers: {
     subject,
@@ -281,6 +365,24 @@ const message = (subject: string, body: string, bulk = false) => ({
 describe("receipt shapes", () => {
   it.each([...reviewed, ...probes])("%s: %j", (subject, body, moved, bulk) => {
     expect(isCompletedPurchase(message(subject, body, bulk))).toBe(moved);
+  });
+
+  it.each(regressed)("stays again: %s: %j", (subject, body) => {
+    expect(isCompletedPurchase(message(subject, body))).toBe(false);
+  });
+
+  it.each(PURCHASE_FORMS)("%s is filed on its own", (subject, proof) => {
+    expect(isCompletedPurchase(message(subject, `$30.00. ${proof}`))).toBe(
+      true,
+    );
+  });
+
+  it.each(LIVE_STRONG)("a purchase subject never hides: %s", (phrase) => {
+    const moved = PURCHASE_FORMS.filter(([subject, proof]) =>
+      isCompletedPurchase(message(subject, `$30.00. ${proof} ${phrase}`)),
+    );
+
+    expect(moved).toEqual([]);
   });
 
   it.each(hidden)("%s: %j", (subject, body, moved) => {
