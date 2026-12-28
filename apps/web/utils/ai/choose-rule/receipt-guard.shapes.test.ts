@@ -82,6 +82,135 @@ const stays: [shape: string, subject: string, body: string][] = [
   ["bare amount", "Fern Studio: $30.00 USD", "Fern Studio sent you a request."],
 ];
 
+// From the review of the first version; each was wrong then.
+const reviewed: [
+  subject: string,
+  body: string,
+  moved: boolean,
+  bulk?: boolean,
+][] = [
+  [
+    "Payment confirmation",
+    "Your payment of $80.00 is scheduled for May 1.",
+    false,
+  ],
+  ["Order confirmation", "Total due: $64.10. Due date: May 1.", false],
+  [
+    "Order received",
+    "Your payment could not be processed. Total $12.00.",
+    false,
+  ],
+  [
+    "Your recent order with Munchly was cancelled",
+    "Order total $18.12.",
+    false,
+  ],
+  [
+    "Your first order with Munchly is free",
+    "Get up to $15. Use it by Friday.",
+    false,
+    true,
+  ],
+  ["No payment has been received", "We expected $64.10 on May 1.", false],
+  [
+    "Order Confirmation #88412",
+    "You were charged $499.99. If you did not order this, call 1-800-555-0100 for a refund.",
+    false,
+  ],
+  [
+    "Your order with Fern Studio has been dispatched",
+    "Order total $18.40.",
+    false,
+  ],
+  [
+    "Order #5531",
+    "Thank you for your order. Total $12.00. Payment pending.",
+    false,
+  ],
+  ["Your receipt from Fern Studio", "Paid £22.00. Balance due £0.00.", true],
+  ["Order confirmation", "Total $34.00. Returns are due within 30 days.", true],
+  [
+    "Your receipt from Coho Coffee",
+    "Total $4.75. Problem with your payment? Contact us.",
+    true,
+  ],
+];
+
+// Ten more each way, written after that fix to look for what it missed.
+const probes: [
+  subject: string,
+  body: string,
+  moved: boolean,
+  bulk?: boolean,
+][] = [
+  [
+    "Order confirmation",
+    "Total $20.00. We will collect payment on delivery.",
+    false,
+  ],
+  ["Your purchase from Fern Studio", "Refund of $22.00 issued.", false],
+  ["Your order with Munchly is on hold", "Total $18.00.", false],
+  [
+    "Payment receipt",
+    "This is a sample. Amount due: USD 40.00 by Friday.",
+    false,
+  ],
+  ["Order received", "Invoice total €90,00. Payable within 14 days.", false],
+  [
+    "Thank you for your order",
+    "Total $12.00. Your card could not be charged.",
+    false,
+  ],
+  [
+    "Your receipt from Fern Studio",
+    "You were charged $99.00. Not you? Call +1 (800) 555-0100 to cancel.",
+    false,
+  ],
+  ["Save 30% on your order", "Thank you for your order. $5.00.", false],
+  ["Action needed: update payment for your order", "Total $12.00.", false],
+  [
+    "Complete your purchase",
+    "Your cart total is $42.00. Order confirmation follows.",
+    false,
+  ],
+  [
+    "Your Fern Studio receipt",
+    "Total $8.00. Refunds take five days if you return an item.",
+    true,
+  ],
+  ["Receipt from Coho Coffee #2231", "$4.75 Visa 1111.", true],
+  [
+    "Order confirmation",
+    "Total $34.00. Call us on 1-800-555-0100 with questions.",
+    true,
+  ],
+  [
+    "Thank you for your order!",
+    "Total $34.00. Free returns. Payment method: Visa.",
+    true,
+  ],
+  ["Ordered: 1 item", "Order total $9.99.", true],
+  ["Payment received", "We received your payment of $60.00.", true],
+  // A true receipt that stays: an invoice subject proves nothing, and "due" is
+  // a bill word there.
+  [
+    "Your invoice from Litware",
+    "Amount paid $12.00. Amount due $0.00. Date due May 1.",
+    false,
+  ],
+  [
+    "Pine & Co sales receipt",
+    "Total $15.00. You can cancel your membership any time.",
+    true,
+  ],
+  ["Fern Studio: €12.00 EUR", "You sent €12.00 EUR to Fern Studio.", true],
+  [
+    "Your purchase from Fern Studio",
+    "$22.00. Didn't make this purchase? Contact us.",
+    true,
+  ],
+];
+
 const message = (subject: string, body: string, bulk = false) => ({
   headers: {
     subject,
@@ -96,6 +225,10 @@ const message = (subject: string, body: string, bulk = false) => ({
 });
 
 describe("receipt shapes", () => {
+  it.each([...reviewed, ...probes])("%s: %j", (subject, body, moved, bulk) => {
+    expect(isCompletedPurchase(message(subject, body, bulk))).toBe(moved);
+  });
+
   it.each(receipts)("passes: %s", (_shape, subject, body) => {
     const full = `${body}\n\n${SMALL_PRINT}`;
 
