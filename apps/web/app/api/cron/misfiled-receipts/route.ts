@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
+import chunk from "lodash/chunk";
 import groupBy from "lodash/groupBy";
-import { ExecutedRuleStatus, SystemType } from "@/generated/prisma/enums";
+import type { ParsedMessage } from "@/utils/types";
+import {
+  ExecutedActionStatus,
+  ExecutedRuleStatus,
+  SystemType,
+} from "@/generated/prisma/enums";
 import { isCompletedPurchase } from "@/utils/ai/choose-rule/receipt-guard";
 import { hasCronSecret } from "@/utils/cron";
 import { createEmailProvider } from "@/utils/email/provider";
@@ -22,6 +28,10 @@ export const GET = withError("cron/misfiled-receipts", async (request) => {
     where: {
       status: ExecutedRuleStatus.APPLIED,
       rule: { systemType: SystemType.RECEIPT },
+      // Mail the check already stopped was never moved.
+      actionItems: {
+        none: { executionStatus: ExecutedActionStatus.SKIPPED },
+      },
       createdAt: { gt: new Date(Date.now() - DAYS * 24 * 60 * 60 * 1000) },
     },
     distinct: ["emailAccountId", "messageId"],
@@ -49,9 +59,13 @@ export const GET = withError("cron/misfiled-receipts", async (request) => {
       provider: rows[0].emailAccount.account.provider,
       logger: request.logger,
     });
-    const messages = await provider.getMessagesBatch(
-      rows.map((row) => row.messageId),
-    );
+    const messages: ParsedMessage[] = [];
+    // Gmail refuses more than 100 ids in one request.
+    for (const batch of chunk(rows, 100)) {
+      messages.push(
+        ...(await provider.getMessagesBatch(batch.map((row) => row.messageId))),
+      );
+    }
     checked += messages.length;
 
     for (const message of messages) {

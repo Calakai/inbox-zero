@@ -103,6 +103,43 @@ export const ALERT_FIXTURES: Fixture[] = [
   },
 ];
 
+// Written after the first review, before the check was changed again.
+export const HELD_OUT_NON_RECEIPTS: Fixture[] = [
+  {
+    from: "drive@library.example",
+    subject: "Help us reach the goal",
+    body: "Give $25 by Friday and we will send your receipt for tax time.",
+  },
+  {
+    from: "accounts@fence.example",
+    subject: "Invoice 30871",
+    body: "Invoice 30871 for $210.00 is attached. Please settle it by the 5th.",
+  },
+  {
+    from: "team@cloudbox.example",
+    subject: "A change to your plan",
+    body: "Starting next month your plan costs $14.99. There is nothing to do; we will charge the card on file.",
+  },
+  {
+    from: "sam@repairs.example",
+    subject: "Price for your repair",
+    body: "The work comes to $850. Reply to approve and we will send an invoice with an order number.",
+  },
+];
+
+export const HELD_OUT_RECEIPTS: Fixture[] = [
+  {
+    from: "parking@citypark.example",
+    subject: "Your parking receipt",
+    body: "Session ended. $6.40 was charged to your Mastercard.",
+  },
+  {
+    from: "billing@cloudbox.example",
+    subject: "Payment for June",
+    body: "We charged $15.00 to your card on June 2.\nYour next charge will be\non July 2.",
+  },
+];
+
 export const JOB_MAIL_FIXTURES: Fixture[] = [
   {
     from: "talent@northwind.example",

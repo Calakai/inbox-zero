@@ -287,7 +287,7 @@ async function getAiResponseMultiRule({
   <priority>
   - Review all available rules and select those that genuinely match this email.
   - You can select multiple rules, but BE SELECTIVE - it's rare that you need to select more than 1-2 rules.
-  - Only set "noMatchFound" to true if no rules can reasonably apply. There is usually a rule that matches.
+  - If the email is not what any rule's instructions describe, set "noMatchFound" to true. This is a normal answer, as correct as picking a rule.
   </priority>
 
   <isPrimary_field>
@@ -299,6 +299,7 @@ async function getAiResponseMultiRule({
   - If a rule says to exclude certain types of emails, DO NOT select that rule for those excluded emails.
   - Do not be greedy - only select rules that add meaningful context.
   - Be concise in your reasoning - avoid repetitive explanations.
+  - The user info is background only. It never makes a rule apply: how important an email is to the user is not a reason to select a rule.
   ${METADATA_GUIDELINE}
   </guidelines>
 </instructions>

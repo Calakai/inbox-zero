@@ -5,6 +5,8 @@ import { aiChooseRule } from "@/utils/ai/choose-rule/ai-choose-rule";
 import { isCompletedPurchase } from "@/utils/ai/choose-rule/receipt-guard";
 import {
   ALERT_FIXTURES,
+  HELD_OUT_NON_RECEIPTS,
+  HELD_OUT_RECEIPTS,
   JOB_MAIL_FIXTURES,
   MARKETING_FIXTURES,
   NEAR_MISS_FIXTURES,
@@ -48,9 +50,11 @@ describe.runIf(shouldRunEvalTests())("Eval: receipts need a purchase", () => {
       ...NEAR_MISS_FIXTURES,
       ...MARKETING_FIXTURES,
       ...ALERT_FIXTURES,
+      ...HELD_OUT_NON_RECEIPTS,
     ];
+    const receipts = [...RECEIPT_FIXTURES, ...HELD_OUT_RECEIPTS];
 
-    for (const fixture of [...nonReceipts, ...RECEIPT_FIXTURES]) {
+    for (const fixture of [...nonReceipts, ...receipts]) {
       const unsubscribe =
         "bulk" in fixture && fixture.bulk
           ? "<mailto:stop@shop.example>"

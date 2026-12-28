@@ -47,6 +47,18 @@ describe.each([
     });
   });
 
+  it("says no rule may apply and that user info never picks one", async () => {
+    await runChooseRule({
+      multiRuleSelectionEnabled,
+      email: getEmail(),
+      // Several rules are only offered when one of them is the user's own.
+    });
+
+    const { instructions } = capturedRequest();
+    expect(instructions).toContain("The user info is background only.");
+    expect(instructions).not.toContain("There is usually a rule that matches");
+  });
+
   it("keeps classification feedback out of the cached system prompt", async () => {
     await runChooseRule({
       multiRuleSelectionEnabled,

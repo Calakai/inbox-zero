@@ -21,6 +21,26 @@ const message = (id: string, subject: string, textPlain: string) => ({
 describe("misfiled receipts list", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("asks for at most 100 messages at a time", async () => {
+    prisma.executedRule.findMany.mockResolvedValue(
+      Array.from({ length: 205 }, (_, index) => ({
+        messageId: `message-${index}`,
+        emailAccountId: "account-1",
+        emailAccount: { account: { provider: "google" } },
+      })) as any,
+    );
+    getMessagesBatch.mockResolvedValue([]);
+
+    await GET(
+      new NextRequest("http://localhost/api/cron/misfiled-receipts"),
+      {} as any,
+    );
+
+    expect(getMessagesBatch.mock.calls.map(([ids]) => ids.length)).toEqual([
+      100, 100, 5,
+    ]);
+  });
+
   it("lists only filed mail that fails the purchase check", async () => {
     prisma.executedRule.findMany.mockResolvedValue(
       ["kept", "wrong", "deleted"].map((messageId) => ({

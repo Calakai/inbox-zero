@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { isCompletedPurchase } from "@/utils/ai/choose-rule/receipt-guard";
 import {
   ALERT_FIXTURES,
+  HELD_OUT_NON_RECEIPTS,
+  HELD_OUT_RECEIPTS,
   JOB_MAIL_FIXTURES,
   MARKETING_FIXTURES,
   NEAR_MISS_FIXTURES,
@@ -54,6 +56,30 @@ describe("isCompletedPurchase", () => {
     const fixture = { ...RECEIPT_FIXTURES[0], bulk: true };
 
     expect(isCompletedPurchase(toMessage(fixture))).toBe(true);
+  });
+
+  it.each(HELD_OUT_NON_RECEIPTS)("keeps held-out: $subject", (fixture) => {
+    expect(isCompletedPurchase(toMessage(fixture))).toBe(false);
+  });
+
+  it.each(HELD_OUT_RECEIPTS)("files held-out: $subject", (fixture) => {
+    expect(isCompletedPurchase(toMessage(fixture))).toBe(true);
+  });
+
+  it.each([
+    ["Plan", "Amount paid: $9.99.\nYour plan will renew May 1.", true],
+    ["Order", "Thank you for your\r\norder. Total $12.00.", true],
+    ["Account", "Amount\npaid $5.00, balance due $40.00.", false],
+    [
+      "Invoice",
+      "Invoice #77120, $64.10. Payment method: Visa. We'll charge you May 1.",
+      false,
+    ],
+    ["Weekend", "Order by Friday. From $19. Keep your receipt.", false],
+    ["Card", "Your $12.00 will be\npaid with Visa on May 1.", false],
+    ["Card", "You have not been charged the $12.00.", false],
+  ])("%s: %j", (subject, body, moved) => {
+    expect(isCompletedPurchase(toMessage({ subject, body }))).toBe(moved);
   });
 
   it("keeps an empty message", () => {
