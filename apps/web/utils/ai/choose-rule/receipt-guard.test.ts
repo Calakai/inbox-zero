@@ -100,6 +100,52 @@ describe("isCompletedPurchase", () => {
     expect(isCompletedPurchase(toMessage({ subject, body }))).toBe(moved);
   });
 
+  const BILL_PHRASES = [
+    "Your bill is ready.",
+    "Your statement is available.",
+    "New balance: $80.00.",
+    "Due May 1.",
+    "AutoPay runs June 5.",
+    "Please pay.",
+    "Please ensure it is paid by the 5th.",
+    "It has not been paid.",
+    "Amount owed: $9.",
+    "A friendly reminder.",
+    "You will be charged.",
+    "You’ll be billed.",
+    "It must be paid.",
+    "If not paid by May 1, a fee applies.",
+  ];
+  const PROOF_PHRASES = [
+    "You paid.",
+    "Your invoice was paid.",
+    "Payment received.",
+    "We received your payment.",
+    "Your order is confirmed.",
+    "Thank you for your order.",
+    "Thank you for your purchase.",
+    "Amount paid.",
+    "Total charged.",
+    "Paid with Visa.",
+  ];
+
+  it.each(PROOF_PHRASES)("files on proof alone: %s", (proof) => {
+    const message = toMessage({ subject: "Hello", body: `$75.00. ${proof}` });
+
+    expect(isCompletedPurchase(message)).toBe(true);
+  });
+
+  it.each(BILL_PHRASES)("keeps a bill whatever it also says: %s", (bill) => {
+    const moved = PROOF_PHRASES.flatMap((proof) => [
+      `$75.00. ${proof} ${bill}`,
+      `$75.00. ${bill} ${proof}`,
+    ]).filter((body) =>
+      isCompletedPurchase(toMessage({ subject: "Your receipt", body })),
+    );
+
+    expect(moved).toEqual([]);
+  });
+
   it("keeps an empty message", () => {
     expect(isCompletedPurchase(toMessage({ subject: "", body: "" }))).toBe(
       false,

@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GET } from "./route";
 import prisma from "@/utils/__mocks__/prisma";
+import { hasCronSecret } from "@/utils/cron";
 
 const getMessagesBatch = vi.fn();
 
@@ -20,6 +21,18 @@ const message = (id: string, subject: string, textPlain: string) => ({
 
 describe("misfiled receipts list", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("refuses a call without the cron secret", async () => {
+    vi.mocked(hasCronSecret).mockReturnValueOnce(false);
+
+    const response = await GET(
+      new NextRequest("http://localhost/api/cron/misfiled-receipts"),
+      {} as any,
+    );
+
+    expect(response.status).toBe(401);
+    expect(prisma.executedRule.findMany).not.toHaveBeenCalled();
+  });
 
   it("asks for at most 100 messages at a time", async () => {
     prisma.executedRule.findMany.mockResolvedValue(

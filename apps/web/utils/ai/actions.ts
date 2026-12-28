@@ -964,13 +964,11 @@ async function isUnpaidReceiptMove({
   const leavesInbox =
     action.type === ActionType.MOVE_FOLDER ||
     action.type === ActionType.ARCHIVE;
-  if (!leavesInbox || !executedRule.ruleId || isCompletedPurchase(email)) {
-    return false;
-  }
+  if (!leavesInbox || !executedRule.ruleId) return false;
 
   const rule = await prisma.rule.findUnique({
     where: { id: executedRule.ruleId },
     select: { systemType: true },
   });
-  return rule?.systemType === SystemType.RECEIPT;
+  return rule?.systemType === SystemType.RECEIPT && !isCompletedPurchase(email);
 }
