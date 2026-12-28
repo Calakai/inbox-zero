@@ -73,6 +73,7 @@ const STRONG = new RegExp(
     String.raw`\b(once|when|after) we(?:'ve| have)? received? your payment\b`,
     String.raw`(\b(unable to|could not|couldn't|cannot|can't)) (be )?(process|charge|complete)`,
     String.raw`\bproblem (billing|charging)\b`,
+    String.raw`\bplease (transfer|deposit|make (a |the |your )?(bank )?(transfer|deposit))\b`,
     String.raw`\bpayable (within|by|on|upon|in)\b`,
     String.raw`\b((will|'ll) (collect|take) payment|(payment|cash) (on|upon) delivery)\b`,
     String.raw`\b(refund of [$€£]|(has been|was|we(?:'ve| have)?) refunded|refund (issued|processed))`,
@@ -80,7 +81,7 @@ const STRONG = new RegExp(
   "i",
 );
 const NOTHING_DUE =
-  /\b(total|amount|balance) due ?:? ?((USD|EUR|GBP|CAD|AUD) ?)?[$€£]? ?0([.,]00)?(?![.,]?\d)( ?(USD|EUR|GBP|CAD|AUD|€))?/gi;
+  /\b(total|amount|balance) due ?:? ?((USD|EUR|GBP|CAD|AUD) ?)?[$€£]? ?0([.,]00)?(?![.,]?\d)(?! ?[-–] ?\d)( ?(USD|EUR|GBP|CAD|AUD|€))?/gi;
 // The shape of a fake receipt: ring this number to cancel, get the money back,
 // or say it was not you.
 const CALL_TO_UNDO =

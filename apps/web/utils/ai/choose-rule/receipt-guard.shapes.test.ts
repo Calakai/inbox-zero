@@ -272,6 +272,16 @@ const regressed: [subject: string, body: string][] = [
     "Your order was cancelled. You have not been charged the $18.12.",
   ],
   ["Order confirmation", "Total $12.00. Your card failed."],
+  // From the final review: a day range is not a zero due, and a polite ask to
+  // send the money is a bill.
+  [
+    "Your receipt from Fern Studio",
+    "Paid $5.00. Balance due 0-30 days: $400.00.",
+  ],
+  [
+    "Thank you for your order",
+    "Total €480.00. Please transfer the amount to our bank account within 7 days.",
+  ],
 ];
 
 const PURCHASE_FORMS: [subject: string, body: string][] = [
