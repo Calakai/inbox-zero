@@ -29,18 +29,23 @@ const receipts: [shape: string, subject: string, body: string][] = [
     "Pad thai $14.00. Total $18.12.",
   ],
   ["deli", "Corner Deli Mobile Ordering Receipt", "Reuben $11.50."],
-  ["local app", "Munchly Local - Order Received", "2 loaves. Total $12.00."],
   ["purchase", "Thank You For Your Purchase", "Pro plugin $29.00."],
   ["store order", "Thank you for your Pine & Co order!", "Lamp $34.00."],
   ["merchant", "Your purchase from Fern Studio", "Print $22.00."],
+];
+
+const stays: [shape: string, subject: string, body: string][] = [
+  // True receipts under general subjects: small print keeps them, by choice.
+  [
+    "local app",
+    "Munchly Local - Order Received",
+    `2 loaves. Total $12.00. ${SMALL_PRINT}`,
+  ],
   [
     "lender",
     "Your payment has been applied",
     "We applied $150.00. Remaining balance $900.00. Next payment due June 1.",
   ],
-];
-
-const stays: [shape: string, subject: string, body: string][] = [
   [
     "billing problem",
     "We had a problem billing your account",
@@ -128,7 +133,12 @@ const reviewed: [
     false,
   ],
   ["Your receipt from Fern Studio", "Paid £22.00. Balance due £0.00.", true],
-  ["Order confirmation", "Total $34.00. Returns are due within 30 days.", true],
+  // Stays by choice: a general subject, and "due" is a bill word there.
+  [
+    "Order confirmation",
+    "Total $34.00. Returns are due within 30 days.",
+    false,
+  ],
   [
     "Your receipt from Coho Coffee",
     "Total $4.75. Problem with your payment? Contact us.",
@@ -211,6 +221,50 @@ const probes: [
   ],
 ];
 
+// From the third review: general subjects must not hide a bill.
+const hidden: [subject: string, body: string, moved: boolean][] = [
+  [
+    "Payment confirmation",
+    "Your payment of $85.00 will be processed on January 5.",
+    false,
+  ],
+  [
+    "Order confirmation #2291",
+    "Total $480.00. Payment due: January 15, 2027.",
+    false,
+  ],
+  [
+    "Order received",
+    "Total $64.00. Your payment didn't go through, so please update your card.",
+    false,
+  ],
+  [
+    "Order Confirmation #PP-88213",
+    "Thank you for your order. $399.99 will be debited from your account within 24 hours. If you did not authorize this, contact our help desk at +1 (888) 555-0142.",
+    false,
+  ],
+  [
+    "Did you make this purchase?",
+    "Your card ending 1111 was charged $950.00 at Fern Electronics. If this wasn't you, contact us right away.",
+    false,
+  ],
+  [
+    "Your receipt from Fern Studio",
+    "Paid $5.00. Total due: USD 0.00. Balance due €0,00.",
+    true,
+  ],
+  [
+    "Order confirmation",
+    "Thank you for your order. Total $5.00. Amount due: 0,00 €.",
+    true,
+  ],
+  [
+    "Your receipt from Fern Studio",
+    "$9.00. If you didn't make this purchase, ring +1 (888) 555-0142.",
+    false,
+  ],
+];
+
 const message = (subject: string, body: string, bulk = false) => ({
   headers: {
     subject,
@@ -227,6 +281,10 @@ const message = (subject: string, body: string, bulk = false) => ({
 describe("receipt shapes", () => {
   it.each([...reviewed, ...probes])("%s: %j", (subject, body, moved, bulk) => {
     expect(isCompletedPurchase(message(subject, body, bulk))).toBe(moved);
+  });
+
+  it.each(hidden)("%s: %j", (subject, body, moved) => {
+    expect(isCompletedPurchase(message(subject, body))).toBe(moved);
   });
 
   it.each(receipts)("passes: %s", (_shape, subject, body) => {

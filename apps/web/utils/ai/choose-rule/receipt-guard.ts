@@ -12,28 +12,29 @@ export function isCompletedPurchase(
 ) {
   const subject = fold(message.headers.subject ?? "");
   const body = emailToContentForAI(message, { maxLength: 0 });
-  const text = fold(`${subject} ${body}`);
+  // Nothing due is not a bill, so it is taken out before anything is judged.
+  const text = fold(`${subject} ${body}`).replace(NOTHING_DUE, "");
 
   if (JOB_MAIL.test(text) || !MONEY.test(text)) return false;
   if (NOT_A_PURCHASE_SUBJECT.test(subject)) return false;
   // Checked before anything can pass the mail.
   if (UNPAID.test(text) || CALL_TO_UNDO.test(text)) return false;
 
-  // A subject that proves a purchase outweighs the small print, where true
-  // receipts speak of refunds and balances.
-  const subjectProves =
-    PURCHASE_PROOF_SUBJECT.test(subject) ||
+  // A subject whose form names a finished purchase outweighs the small print,
+  // where true receipts speak of refunds and balances.
+  const namesPurchase =
+    FINISHED_PURCHASE_SUBJECT.test(subject) ||
     (AMOUNT_SUBJECT.test(subject) && PAID_BY_YOU.test(text));
-  if (subjectProves) return !BILL.test(subject);
+  if (namesPurchase) return !BILL.test(subject);
 
-  // Otherwise even a mild bill word keeps the mail, whatever else it says.
+  // Under any other subject even a mild bill word keeps the mail.
   if (BILL.test(text)) return false;
   // Newsletters and sales mail use these words in passing, so bulk mail has to
   // say so in its subject.
   if (message.headers["list-unsubscribe"] && !PURCHASE_SUBJECT.test(subject)) {
     return false;
   }
-  return FINISHED_ACT.test(text);
+  return FINISHED_ACT.test(text) || CONFIRMATION_SUBJECT.test(subject);
 }
 
 function fold(text: string) {
@@ -47,7 +48,9 @@ const JOB_MAIL =
 const UNPAID = new RegExp(
   [
     String.raw`\b(past due|overdue|unpaid|days to pay|net 30|declined)\b`,
-    String.raw`\b(amount|balance|total) due\b(?! ?:? ?[$€£]? ?0\.00)`,
+    String.raw`\b(amount|balance|total) due\b|\bpayment due ?:`,
+    String.raw`\b(will|'ll) be (debited|withdrawn|deducted|processed on)\b`,
+    String.raw`\b(didn't|did not|couldn't) go through\b`,
     // "Returns are due in 30 days" is not money, so a money word must lead.
     String.raw`\b(invoice|payment|balance|amount)\b([^.!?]|\.\d){0,30}\bdue (now|today|on|by|upon|within|in)\b`,
     String.raw`\b(please (pay|ensure|settle|remit)|pay (now|invoice)|pay by (\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))`,
@@ -62,9 +65,12 @@ const UNPAID = new RegExp(
   ].join("|"),
   "i",
 );
-// The shape of a fake receipt: ring this number to cancel or get the money back.
+const NOTHING_DUE =
+  /\b(total|amount|balance) due ?:? ?((USD|EUR|GBP|CAD|AUD) ?)?[$€£]? ?0([.,]00)?(?![.,]?\d)( ?(USD|EUR|GBP|CAD|AUD|€))?/gi;
+// The shape of a fake receipt: ring this number to cancel, get the money back,
+// or say it was not you.
 const CALL_TO_UNDO =
-  /\bcall\b[^!?]{0,40}?\d[\d ().-]{7,}\d[^.!?]{0,40}\b(cancel|refund|dispute)|\b(cancel|refund|dispute)\w*\b[^.!?]{0,40}?\bcall(ing)?\b[^!?]{0,30}?\d[\d ().-]{7,}\d/i;
+  /\bcall\b[^!?]{0,40}?\d[\d ().-]{7,}\d[^.!?]{0,40}\b(cancel|refund|dispute)|\b(cancel|refund|dispute)\w*\b[^.!?]{0,40}?\bcall(ing)?\b[^!?]{0,30}?\d[\d ().-]{7,}\d|\b(did not|didn't) (authori[sz]e|make|place)\b.{0,80}?\d[\d ().-]{7,}\d/i;
 // Milder words, for mail whose subject proves nothing.
 const BILL = new RegExp(
   [
@@ -82,22 +88,22 @@ const BILL = new RegExp(
   "i",
 );
 const NOT_A_PURCHASE_SUBJECT =
-  /\b(shipped|shipping|dispatched|out for delivery|delivered|on (its|the) way|tracking|booking|reservation|appointment|on hold|cancell?ed|cancellation|trial|renews (on|soon)|renewing soon|upcoming (renewal|charge|payment)|\d+% off|save \d+%|sign-?in|security|suspicious|alert|newsletter|digest|reward|next order|is free|free delivery)|\$\d+ off\b/i;
-// Subjects that by themselves say a purchase happened.
-const PURCHASE_PROOF_SUBJECT = new RegExp(
+  /\b(shipped|shipping|dispatched|out for delivery|delivered|on (its|the) way|tracking|booking|reservation|appointment|on hold|cancell?ed|cancellation|trial|renews (on|soon)|renewing soon|upcoming (renewal|charge|payment)|\d+% off|save \d+%|sign-?in|security|suspicious|alert|newsletter|digest|reward|next order|is free|free delivery|did you (make|authori[sz]e))|\$\d+ off\b/i;
+// Subjects that name a finished purchase by their form. No general ones such as
+// "Order received": a bill can carry those.
+const FINISHED_PURCHASE_SUBJECT = new RegExp(
   [
     String.raw`^(\[[^\]]+\] )?((re|fwd?): )?(your ([\w-]+ ){0,2}receipt\b|receipt (from|for|#))`,
     String.raw`\b(payment|sales|purchase|order|ordering) receipt\b`,
-    String.raw`\b(order|purchase|payment) confirm\w*`,
     String.raw`^ordered:? \d+ items?\b`,
     String.raw`^your ([\w'-]+ ){0,3}order with\b`,
-    String.raw`\border received\b`,
     String.raw`^thank(s| you) for your ([\w'&.-]+ ){0,3}(order|purchase)\b`,
     String.raw`^your purchase (from|at)\b`,
-    String.raw`\bpayment (has been|was) (applied|received)\b`,
   ].join("|"),
   "i",
 );
+// The noun counts as proof, but the body is still read for bill words.
+const CONFIRMATION_SUBJECT = /\b(order|purchase|payment) confirm\w*/i;
 // A payment service names the merchant and the amount, then says who paid.
 const AMOUNT_SUBJECT = /: [$€£]\s?[\d,]+\.\d{2}( [A-Z]{3})?$/;
 const PAID_BY_YOU = /\b(you paid|you(?:'ve)? sent (a payment|[$€£]))/i;
@@ -107,4 +113,4 @@ const MONEY =
   /[$€£¥₹]\s?\d|\b(USD|EUR|GBP|CAD|AUD)\s?\d|\d[.,]\d{2}\s?(USD|EUR|GBP|CAD|AUD|€)/;
 // Past acts with the buyer or the order as subject, and the labels receipts use.
 const FINISHED_ACT =
-  /\b(you(?:'ve| have)? paid|you sent a payment|you (were|have been) charged|(was|has been) charged|we(?:'ve| have)? (charged|received your payment)|payment (was |has been )?received|order (is |has been |was )?(confirmed|placed|received)|thank(s| you) for (your )?(order|purchase|payment)|amount paid|total (paid|charged)|date paid)\b|[.:|] paid (on|with|by|via)\b/i;
+  /\b(you(?:'ve| have)? paid|you sent a payment|you (were|have been) charged|(was|has been) charged|we(?:'ve| have)? (charged|received your payment)|payment (was |has been )?(received|applied)|order (is |has been |was )?(confirmed|placed|received)|thank(s| you) for (your )?(order|purchase|payment)|amount paid|total (paid|charged)|date paid)\b|[.:|] paid (on|with|by|via)\b/i;
