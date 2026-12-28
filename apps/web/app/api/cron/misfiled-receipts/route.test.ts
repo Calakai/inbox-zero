@@ -41,6 +41,21 @@ describe("misfiled receipts list", () => {
     ]);
   });
 
+  it("leaves out only mail whose move was skipped", async () => {
+    prisma.executedRule.findMany.mockResolvedValue([]);
+
+    await GET(
+      new NextRequest("http://localhost/api/cron/misfiled-receipts"),
+      {} as any,
+    );
+
+    expect(
+      prisma.executedRule.findMany.mock.calls[0][0]?.where?.actionItems,
+    ).toEqual({
+      none: { type: "MOVE_FOLDER", executionStatus: "SKIPPED" },
+    });
+  });
+
   it("lists only filed mail that fails the purchase check", async () => {
     prisma.executedRule.findMany.mockResolvedValue(
       ["kept", "wrong", "deleted"].map((messageId) => ({

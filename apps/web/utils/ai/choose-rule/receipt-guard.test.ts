@@ -78,6 +78,20 @@ describe("isCompletedPurchase", () => {
     ["Weekend", "Order by Friday. From $19. Keep your receipt.", false],
     ["Card", "Your $12.00 will be\npaid with Visa on May 1.", false],
     ["Card", "You have not been charged the $12.00.", false],
+    [
+      "Invoice",
+      "Invoice $64.10 due May 1. You'll receive a payment confirmation.",
+      false,
+    ],
+    ["Invoice", "Invoice $64.10. You’ll get a payment confirmation.", false],
+    ["Water", "$64.10. If not paid by May 1, a fee applies.", false],
+    ["Water", "$64.10. Once we've received your payment, we ship.", false],
+    ["Water", "Thank you for your order. $64.10 is due 05/01.", false],
+    [
+      "Order",
+      "Thank you for your order. $5.00. If you have questions about your payment, write us.",
+      true,
+    ],
   ])("%s: %j", (subject, body, moved) => {
     expect(isCompletedPurchase(toMessage({ subject, body }))).toBe(moved);
   });

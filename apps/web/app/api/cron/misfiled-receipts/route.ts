@@ -3,6 +3,7 @@ import chunk from "lodash/chunk";
 import groupBy from "lodash/groupBy";
 import type { ParsedMessage } from "@/utils/types";
 import {
+  ActionType,
   ExecutedActionStatus,
   ExecutedRuleStatus,
   SystemType,
@@ -30,7 +31,10 @@ export const GET = withError("cron/misfiled-receipts", async (request) => {
       rule: { systemType: SystemType.RECEIPT },
       // Mail the check already stopped was never moved.
       actionItems: {
-        none: { executionStatus: ExecutedActionStatus.SKIPPED },
+        none: {
+          type: ActionType.MOVE_FOLDER,
+          executionStatus: ExecutedActionStatus.SKIPPED,
+        },
       },
       createdAt: { gt: new Date(Date.now() - DAYS * 24 * 60 * 60 * 1000) },
     },

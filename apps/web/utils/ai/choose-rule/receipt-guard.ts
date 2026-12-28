@@ -15,6 +15,7 @@ export function isCompletedPurchase(
   const text = fold(`${subject} ${body}`);
 
   if (JOB_MAIL.test(text) || STILL_OWED.test(text)) return false;
+  if (PAYMENT_NOT_YET.test(text)) return false;
   if (NOT_A_PURCHASE_SUBJECT.test(subject) || !MONEY.test(text)) return false;
   // Newsletters and sales mail use these words in passing, so bulk mail has to
   // say so in its subject.
@@ -34,7 +35,10 @@ function fold(text: string) {
 const JOB_MAIL =
   /\b(your application|job application|applying|applicants?|you(?:'ve| have)? applied|interview\w*|recruit\w*|talent (acquisition|team)|hiring (team|manager|process)|candidates?|candidacy|job offer|offer letter|offer of employment|pleased to offer you|salary|assessment|(this|the|a|our) ([\w-]+ ){0,4}(position|role)|(your|a|the|attached) (cv|resume))\b|r[ée]sumé/i;
 const STILL_OWED =
-  /\b(amount due(?! ?:? ?\$0\.00)|balance due|payment (is )?due|past due|overdue|pay (now|by|your (bill|balance|invoice))|payment (failed|was declined|declined|was unsuccessful)|(unable|could not|couldn't) (to )?(process|charge))\b/i;
+  /\b(due\b(?! to\b)(?! ?:? ?\$0\.00)|overdue|unpaid|pay (now|by|your (bill|balance|invoice))|payment (failed|was declined|declined|was unsuccessful)|(unable|could not|couldn't) (to )?(process|charge))\b/i;
+// A payment that is conditional or still to come, a few words ahead of it.
+const PAYMENT_NOT_YET =
+  /(\b(if|once|when|after|until|unless|before|will|would)|'ll)( [\w']+){0,3} (pay|paid|payment)\b/i;
 const NOT_A_PURCHASE_SUBJECT =
   /\b(shipped|shipping|out for delivery|delivered|on (its|the) way|tracking|booking|reservation|appointment|reminder|statement|trial|renews (on|soon)|renewing soon|upcoming (renewal|charge|payment)|\d+% off|save \d+%|sign-?in|security|suspicious|alert|declined|newsletter|digest)/i;
 const PURCHASE_SUBJECT =
