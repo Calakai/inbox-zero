@@ -84,7 +84,10 @@ describe.runIf(shouldRunEvalTests())("Eval: receipts need a purchase", () => {
         if (finalMoved) counts.finalMovedNonReceipts++;
       } else {
         if (!modelMoved) counts.modelLeftReceipts++;
-        if (!finalMoved) counts.finalLeftReceipts++;
+        if (!finalMoved) {
+          counts.finalLeftReceipts++;
+          console.log("receipt-purchase { left:", fixture.subject, "}");
+        }
       }
     }
 
