@@ -1039,6 +1039,54 @@ describe("runRules conversation meta rule", () => {
   });
 });
 
+describe("runRules receipt check", () => {
+  const receiptRule = createRule("receipt-rule", SystemType.RECEIPT, [
+    getAction({
+      id: "move-receipt",
+      type: ActionType.MOVE_FOLDER,
+      folderName: "Receipt",
+    }),
+  ]);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getActionItemsWithAiArgs).mockResolvedValue(receiptRule.actions);
+    vi.mocked(findMatchingRules).mockResolvedValue({
+      matches: [{ rule: receiptRule }],
+      reasoning: "Recruiter update, high priority",
+    } as any);
+  });
+
+  it("does not file job mail, whatever matched it", async () => {
+    const results = await runRulesWithDefaults({
+      rules: [receiptRule],
+      isTest: true,
+      message: getRunRulesMessage({
+        headers: { subject: "Your application to Northwind" },
+        textPlain: "We will not be moving forward with your application.",
+      }),
+    });
+
+    expect(results.map((result) => result.status)).toEqual([
+      ExecutedRuleStatus.SKIPPED,
+    ]);
+    expect(results[0].reason).toContain("Left in the inbox");
+  });
+
+  it("still files a completed purchase", async () => {
+    const results = await runRulesWithDefaults({
+      rules: [receiptRule],
+      isTest: true,
+      message: getRunRulesMessage({
+        headers: { subject: "Your receipt" },
+        textPlain: "Amount paid: $12.00",
+      }),
+    });
+
+    expect(results[0].rule?.id).toBe("receipt-rule");
+  });
+});
+
 describe("limitDraftEmailActions", () => {
   it("returns original matches when there are no draft actions", () => {
     const matches = [
