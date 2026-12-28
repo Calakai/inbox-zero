@@ -92,6 +92,10 @@ describe("isCompletedPurchase", () => {
       "Thank you for your order. $5.00. If you have questions about your payment, write us.",
       true,
     ],
+    ["Invoice", "Invoice $64.10. A payment confirmation will follow.", false],
+    ["Invoice", "Invoice $64.10. An order confirmation follows.", false],
+    ["Order confirmation", "Total $64.10.", true],
+    ["Payment confirmation", "$64.10", true],
   ])("%s: %j", (subject, body, moved) => {
     expect(isCompletedPurchase(toMessage({ subject, body }))).toBe(moved);
   });

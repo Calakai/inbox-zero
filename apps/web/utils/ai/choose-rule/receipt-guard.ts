@@ -23,9 +23,13 @@ export function isCompletedPurchase(
     return false;
   }
 
-  // The one rule: an amount, and the mail says it was paid or ordered. A number,
-  // the word "receipt", or a payment method alone proves neither.
-  return ALREADY_PAID_OR_ORDERED.test(text) || RECEIPT_SUBJECT.test(subject);
+  // The one rule: an amount, and the mail says it was paid or ordered. A noun
+  // like "receipt" or "confirmation" says so only in the subject.
+  return (
+    ALREADY_PAID_OR_ORDERED.test(text) ||
+    RECEIPT_SUBJECT.test(subject) ||
+    CONFIRMATION_SUBJECT.test(subject)
+  );
 }
 
 function fold(text: string) {
@@ -46,6 +50,7 @@ const PURCHASE_SUBJECT =
 const MONEY =
   /[$€£¥₹]\s?\d|\b(USD|EUR|GBP|CAD|AUD)\s?\d|\d[.,]\d{2}\s?(USD|EUR|GBP|CAD|AUD|€)/;
 const ALREADY_PAID_OR_ORDERED =
-  /\b(amount (paid|charged)|total (paid|charged)|date paid|(?<!be )paid (on|with|by|via)|you(?:'ve| have)? paid|(was|were|has been|have been) (charged|billed)|we(?:'ve| have)? charged|received your payment|payment (received|successful|confirmation)|thank(s| you) for (your )?(payment|purchase|order)|(order|purchase) confirm\w*|your order (is|has been) (confirmed|placed|received))\b/i;
+  /\b(amount (paid|charged)|total (paid|charged)|date paid|(?<!be )paid (on|with|by|via)|you(?:'ve| have)? paid|(was|were|has been|have been) (charged|billed)|we(?:'ve| have)? charged|received your payment|payment (received|successful)|thank(s| you) for (your )?(payment|purchase|order)|your order (is|has been) (confirmed|placed|received))\b/i;
+const CONFIRMATION_SUBJECT = /\b(order|purchase|payment) confirm\w*/i;
 const RECEIPT_SUBJECT =
   /^((re|fwd?): )?(your ([\w-]+ ){0,2}receipt\b|(payment )?receipt (from|for|#))/i;
