@@ -1,5 +1,10 @@
 import { after } from "next/server";
-import { ActionType, MessagingMessageStatus } from "@/generated/prisma/enums";
+import {
+  ActionType,
+  MessagingMessageStatus,
+  SystemType,
+} from "@/generated/prisma/enums";
+import { isCompletedPurchase } from "@/utils/ai/choose-rule/receipt-guard";
 import type { Logger } from "@/utils/logger";
 import { callWebhook } from "@/utils/outbound-webhook/call-webhook";
 import type {
@@ -71,6 +76,13 @@ export const runActionFunction = async (options: {
     id: action.id,
   });
   log.trace("Running action", () => filterNullProperties(action));
+
+  // Why here: first runs, retries, approvals and delayed actions all move mail
+  // through this function, so no path gets around the purchase check.
+  if (await isUnpaidReceiptMove(options)) {
+    log.info("Leaving mail in the inbox: no completed purchase found");
+    return { skipped: true, reason: "NO_COMPLETED_PURCHASE" };
+  }
 
   const { type, ...args } = action;
   const opts = {
@@ -938,4 +950,25 @@ function attachSentMessageIds(error: unknown, sentMessageIds: string[]) {
   }
 
   return Object.assign(new Error(String(error)), { sentMessageIds });
+}
+
+async function isUnpaidReceiptMove({
+  action,
+  email,
+  executedRule,
+}: {
+  action: ActionItem;
+  email: EmailForAction;
+  executedRule: ExecutedRuleForAction;
+}) {
+  const leavesInbox =
+    action.type === ActionType.MOVE_FOLDER ||
+    action.type === ActionType.ARCHIVE;
+  if (!leavesInbox || !executedRule.ruleId) return false;
+
+  const rule = await prisma.rule.findUnique({
+    where: { id: executedRule.ruleId },
+    select: { systemType: true },
+  });
+  return rule?.systemType === SystemType.RECEIPT && !isCompletedPurchase(email);
 }

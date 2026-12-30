@@ -11,6 +11,7 @@ import {
 import type { Prisma, Rule } from "@/generated/prisma/client";
 import type { ActionItem } from "@/utils/ai/types";
 import { findMatchingRules } from "@/utils/ai/choose-rule/match-rules";
+import { isCompletedPurchase } from "@/utils/ai/choose-rule/receipt-guard";
 import {
   getActionItemsWithAiArgs,
   type EmailAccountForDrafting,
@@ -182,9 +183,19 @@ export async function runRules({
     }
   }
 
+  // Checked here so it covers every way of matching, learned senders included.
+  const allowedMatches = matchesWithFlags.filter(
+    (m) =>
+      m.rule.systemType !== SystemType.RECEIPT || isCompletedPurchase(message),
+  );
+  const leftInInboxReason =
+    allowedMatches.length < matchesWithFlags.length
+      ? "Left in the inbox: the email does not show a completed purchase"
+      : undefined;
+
   const executableMatches = skipDraftReplies
-    ? removeDraftReplyActionsFromMatches(matchesWithFlags)
-    : matchesWithFlags;
+    ? removeDraftReplyActionsFromMatches(allowedMatches)
+    : allowedMatches;
   const finalMatches = limitDraftEmailActions(executableMatches, logger);
 
   logger.trace("Matching rule", () => ({
@@ -194,7 +205,10 @@ export async function runRules({
 
   if (!finalMatches.length) {
     const reason =
-      skippedConversationReason || results.reasoning || "No rules matched";
+      leftInInboxReason ||
+      skippedConversationReason ||
+      results.reasoning ||
+      "No rules matched";
     if (!isTest) {
       await withPrismaRetry(
         () =>

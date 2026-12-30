@@ -3,6 +3,7 @@ import {
   ActionType,
   AttachmentSourceType,
   MessagingMessageStatus,
+  SystemType,
 } from "@/generated/prisma/enums";
 import { createMockEmailProvider } from "@/utils/__mocks__/email-provider";
 import { runActionFunction } from "@/utils/ai/actions";
@@ -83,6 +84,9 @@ vi.mock("@/utils/prisma", () => ({
     executedAction: {
       update: vi.fn().mockResolvedValue({}),
     },
+    rule: {
+      findUnique: vi.fn(),
+    },
     mcpConnection: {
       findFirst: vi.fn().mockResolvedValue({ id: "connection-1" }),
     },
@@ -124,6 +128,30 @@ describe("runActionFunction", () => {
     vi.mocked(handlePreviousDraftDeletion).mockResolvedValue({
       shouldCreateDraft: true,
     });
+  });
+
+  // Every way of moving comes through here: first run, retry, approval, delay.
+  it.each([
+    ActionType.MOVE_FOLDER,
+    ActionType.ARCHIVE,
+  ])("does not %s unpaid mail for the receipt rule", async (type) => {
+    const client = createMockEmailProvider();
+    vi.mocked(prisma.rule.findUnique).mockResolvedValue({
+      systemType: SystemType.RECEIPT,
+    } as any);
+
+    const result = await runActionFunction({
+      client,
+      email,
+      action: { id: "action-1", type, folderName: "Receipt" },
+      emailAccount,
+      executedRule: { id: "executed-1", ruleId: "rule-1" } as any,
+      logger,
+    });
+
+    expect(result).toMatchObject({ skipped: true });
+    expect(client.moveThreadToFolder).not.toHaveBeenCalled();
+    expect(client.archiveThread).not.toHaveBeenCalled();
   });
 
   it("passes resolved drive attachments into draft creation", async () => {
